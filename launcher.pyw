@@ -25,8 +25,13 @@ DEFAULTS = {"role": "host", "play_as": "sora", "address": "", "share": True, "ad
             "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True}
 GO_GRACE = 1.5   # seconds the host's lobby keeps sending after the countdown, before main.py may take the port
 
+# Set to "yourhost:7420" after deploying relay_server.py for lobby-code mode (no port forwarding).
+# Leave empty to use direct UDP (requires the host to forward port 27015).
+from lobby import SIGNAL_URL as RELAY_URL   # RELAY_URL kept for internal use
+
 # KH2 color palette
 BG      = "#0d0f18"
+BG_TUPLE = (13, 15, 24)
 SURFACE = "#141824"
 BORDER  = "#1e2438"
 FG      = "#e8e4d8"
@@ -189,7 +194,9 @@ class Launcher:
             pass
         root.title("KH2 Co-op")
         root.configure(bg=BG)
-        root.minsize(460, 540)
+        root.geometry("740x480")
+        root.minsize(640, 400)
+        root.wm_attributes("-alpha", 0.95)
         try:
             icon_path = os.path.join(HERE, "icon.ico")
             if os.path.exists(icon_path):
@@ -200,13 +207,12 @@ class Launcher:
         except Exception:
             pass
         self._bg_tile = None
-        self._bg_photo = None
-        self._hdr_photo = None
+        self._bg_cache = {}
         try:
             from PIL import Image
-            _bg_path = os.path.join(HERE, "bg.png")
-            if os.path.exists(_bg_path):
-                self._bg_tile = Image.open(_bg_path).convert("RGB")
+            _p = os.path.join(HERE, "bg.png")
+            if os.path.exists(_p):
+                self._bg_tile = Image.open(_p).convert("RGB")
         except Exception:
             pass
         self._setup_style()
@@ -257,171 +263,638 @@ class Launcher:
         s.map("TScrollbar", background=[("active", BORDER)])
 
     # --- background image -------------------------------------------------------------------------------
-    def _make_tiled_photo(self, w, h):
+    def _panel_photo(self, w, h):
+        if not self._bg_tile or w < 2 or h < 2:
+            return None
+        key = (w, h)
+        if key in self._bg_cache:
+            return self._bg_cache[key]
         from PIL import Image, ImageTk
         tw, th = self._bg_tile.size
         out = Image.new("RGB", (w, h))
         for y in range(0, h, th):
             for x in range(0, w, tw):
                 out.paste(self._bg_tile, (x, y))
-        return ImageTk.PhotoImage(out)
+        dark = Image.new("RGB", (w, h), BG_TUPLE)
+        blended = Image.blend(out, dark, alpha=0.60)
+        photo = ImageTk.PhotoImage(blended)
+        if len(self._bg_cache) > 40:
+            self._bg_cache.clear()
+        self._bg_cache[key] = photo
+        return photo
 
-    def _on_bg_resize(self, event):
-        if event.widget is not self.root or not self._bg_tile:
+    def _set_canvas_bg(self, canvas, event):
+        if event.widget is not canvas or not self._bg_tile:
             return
-        w, h = event.width, event.height
-        if w < 2 or h < 2:
-            return
-        self._bg_photo = self._make_tiled_photo(w, h)
-        self._bg_canvas.delete("all")
-        self._bg_canvas.create_image(0, 0, image=self._bg_photo, anchor="nw")
-
-    def _on_hdr_resize(self, event):
-        if not self._bg_tile:
-            return
-        w, h = event.width, event.height
-        if w < 2 or h < 2:
-            return
-        self._hdr_photo = self._make_tiled_photo(w, h)
-        self._hdr.delete("hdr_bg")
-        self._hdr.create_image(0, 0, image=self._hdr_photo, anchor="nw", tags="hdr_bg")
-        self._hdr.tag_lower("hdr_bg")
+        photo = self._panel_photo(event.width, event.height)
+        if photo:
+            canvas.delete("_bg")
+            canvas.create_image(0, 0, image=photo, anchor="nw", tags="_bg")
+            canvas.tag_lower("_bg")
+            canvas._bg_ref = photo  # prevent GC
+        if getattr(self, "_kb_canvas", None) is canvas:
+            cx = event.width // 2
+            if self._kb_item:
+                canvas.coords(self._kb_item, cx, 50)
+            if self._title_item:
+                canvas.coords(self._title_item, cx, 97)
 
     # --- window -----------------------------------------------------------------------------------------
     def _build(self):
-        # Tiled background canvas (placed behind all packed content)
-        if self._bg_tile:
-            self._bg_canvas = tk.Canvas(self.root, highlightthickness=0, bd=0)
-            self._bg_canvas.place(x=0, y=0, relwidth=1, relheight=1)
-            self.root.bind("<Configure>", self._on_bg_resize)
-
         # Header
-        hdr = tk.Canvas(self.root, height=72, bg=BG, highlightthickness=0)
+        hdr = tk.Canvas(self.root, height=112, bg=BG, highlightthickness=0)
         hdr.pack(fill="x")
-        if self._bg_tile:
-            self._hdr = hdr
-            hdr.bind("<Configure>", self._on_hdr_resize)
-        hdr.create_line(0, 71, 2000, 71, fill=BORDER)
-        hdr.create_text(16, 24, text="\u265b  KH2 Co-op", font=("Segoe UI", 16, "bold"), fill=GOLD, anchor="w")
-        hdr.create_text(16, 50, text="Both players: start the game first and load a save.",
-                        font=("Segoe UI", 9), fill=FG2, anchor="w")
+        hdr.bind("<Configure>", lambda e, c=hdr: self._set_canvas_bg(c, e))
+        hdr.create_rectangle(0, 0, 9999, 3, fill=GOLD, outline="")
+        self._crown_photo    = None
+        self._keyblade_photo = None
+        self._title_photo    = None
+        try:
+            from PIL import Image, ImageTk, ImageDraw, ImageFont
+            import numpy as np, urllib.request
+            _cp = os.path.join(HERE, "crown_bronze.png")
+            if os.path.exists(_cp):
+                _ci = Image.open(_cp).convert("RGBA").resize((62, 62), Image.LANCZOS)
+                _arr = np.array(_ci)
+                _arr[:, :, 3] = np.where(_arr[:, :, 3] > 80, 255, 0)
+                self._crown_photo = ImageTk.PhotoImage(Image.fromarray(_arr))
+            _kp = os.path.join(HERE, "keyblade_tbo.png")
+            if os.path.exists(_kp):
+                _ki = Image.open(_kp).convert("RGBA")
+                _kh = 82
+                _kw = int(_ki.width * _kh / _ki.height)
+                _ki = _ki.resize((_kw, _kh), Image.LANCZOS)
+                self._keyblade_photo = ImageTk.PhotoImage(_ki)
+            # Kingdom Hearts font from DaFont
+            _fp = os.path.join(HERE, "title_font.ttf")
+            if not os.path.exists(_fp):
+                import zipfile, io
+                _req = urllib.request.Request(
+                    "https://dl.dafont.com/dl/?f=kingdom_hearts",
+                    headers={"User-Agent": "Mozilla/5.0"})
+                _zdata = urllib.request.urlopen(_req, timeout=10).read()
+                with zipfile.ZipFile(io.BytesIO(_zdata)) as _zf:
+                    for _name in _zf.namelist():
+                        if _name.lower().endswith(".ttf"):
+                            with open(_fp, "wb") as _out:
+                                _out.write(_zf.read(_name))
+                            break
+            _fnt = ImageFont.truetype(_fp, 56)
+            _txt = "2B1 Launcher"
+            # measure text (compatible with old and new Pillow)
+            try:
+                _bb = _fnt.getbbox(_txt)
+                tw, th, ox, oy = _bb[2]-_bb[0], _bb[3]-_bb[1], _bb[0], _bb[1]
+            except AttributeError:
+                tw, th = _fnt.getsize(_txt)
+                ox, oy = 0, 0
+            pad = 6
+            _ti = Image.new("RGBA", (tw + pad*2, th + pad*2), (0, 0, 0, 0))
+            _td = ImageDraw.Draw(_ti)
+            _gc = (200, 146, 42, 60)
+            for _dx, _dy in [(-2,0),(2,0),(0,-2),(0,2),(-1,-1),(1,-1),(-1,1),(1,1)]:
+                _td.text((pad+_dx-ox, pad+_dy-oy), _txt, font=_fnt, fill=_gc)
+            _td.text((pad-ox, pad-oy), _txt, font=_fnt, fill=(200, 146, 42, 255))
+            self._title_photo = ImageTk.PhotoImage(_ti)
+        except Exception:
+            pass
+        if self._crown_photo:
+            hdr.create_image(12, 44, image=self._crown_photo, anchor="w")
+        else:
+            hdr.create_text(16, 44, text="\u265b", font=("Segoe UI", 20, "bold"), fill=GOLD, anchor="w")
+        self._kb_item    = None
+        self._title_item = None
+        self._kb_canvas  = None
+        if self._keyblade_photo:
+            self._kb_item   = hdr.create_image(370, 50, image=self._keyblade_photo, anchor="center")
+        if self._title_photo:
+            self._title_item = hdr.create_image(370, 97, image=self._title_photo, anchor="center")
+        else:
+            self._title_item = hdr.create_text(370, 97, text="2B1 Launcher",
+                                               font=("Segoe UI", 14, "bold"), fill=GOLD, anchor="center")
+        self._kb_canvas = hdr
+        hdr.create_line(0, 111, 9999, 111, fill=BORDER)
 
-        # Update banner (hidden until an update is found)
+        # Update banner (hidden until needed)
         self._update_banner = tk.Frame(self.root, bg="#141008", highlightthickness=1,
                                        highlightbackground=GOLD)
         self._update_lbl = tk.Label(self._update_banner, text="", bg="#141008", fg=GOLD_HI,
                                     font=("Segoe UI", 9), anchor="w")
-        self._update_lbl.pack(side="left", padx=10, pady=5)
-        tk.Button(self._update_banner, text="Install", bg=GOLD, fg=BG, font=("Segoe UI", 8, "bold"),
-                  relief="flat", bd=0, padx=8, pady=2, activebackground=GOLD_HI,
-                  command=self.do_update).pack(side="right", padx=8, pady=4)
+        self._update_lbl.pack(side="left", padx=10, pady=4)
+        tk.Button(self._update_banner, text="Install", bg=GOLD, fg=BG,
+                  font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=8, pady=2,
+                  activebackground=GOLD_HI, command=self.do_update).pack(side="right", padx=8, pady=3)
 
-        pad = {"padx": 12, "pady": 5}
+        # Middle: sidebar + content
+        mid = tk.Frame(self.root, bg=BG)
+        mid.pack(fill="both", expand=True)
 
-        playing = ttk.LabelFrame(self.root, text="  I play as  ")
-        playing.pack(fill="x", **pad)
-        self.play_as = tk.StringVar(value=self.settings["play_as"])
-        ttk.Radiobutton(playing, text="Sora  (I see the other player as Roxas)", value="sora",
-                        variable=self.play_as).pack(anchor="w", padx=10, pady=(4, 2))
-        ttk.Radiobutton(playing, text="Roxas  (Roxas Complete on; I see the other player as Sora)", value="roxas",
-                        variable=self.play_as).pack(anchor="w", padx=10, pady=(2, 8))
+        self._sidebar = tk.Canvas(mid, width=220, bg=BG, highlightthickness=0)
+        self._sidebar.pack(side="left", fill="y")
+        self._sidebar.bind("<Configure>", lambda e, c=self._sidebar: self._set_canvas_bg(c, e))
+        tk.Frame(mid, width=1, bg=BORDER).pack(side="left", fill="y")
+        self._content = tk.Canvas(mid, bg=BG, highlightthickness=0)
+        self._content.pack(side="left", fill="both", expand=True)
+        self._content.bind("<Configure>", lambda e, c=self._content: self._set_canvas_bg(c, e))
 
-        role = ttk.LabelFrame(self.root, text="  Connection  ")
-        role.pack(fill="x", **pad)
-        self.role = tk.StringVar(value=self.settings["role"])
-        ttk.Radiobutton(role, text="Host  (my game runs the enemies)", value="host", variable=self.role,
-                        command=self._sync_role).pack(anchor="w", padx=10, pady=(4, 2))
-        ttk.Radiobutton(role, text="Join a friend", value="join", variable=self.role,
-                        command=self._sync_role).pack(anchor="w", padx=10, pady=2)
-        row = ttk.Frame(role)
-        row.pack(fill="x", padx=10, pady=(2, 8))
-        ttk.Label(row, text="Friend's address:").pack(side="left")
-        self.address = tk.StringVar(value=self.settings["address"])
-        self.address_entry = ttk.Entry(row, textvariable=self.address, width=26)
-        self.address_entry.pack(side="left", padx=8, fill="x", expand=True)
+        self._pages = {}
+        self._nav_items = {}
+        self._current_page = ""
+        for name in ("play", "options", "log"):
+            cv = tk.Canvas(self._content, bg=BG, highlightthickness=0)
+            cv.bind("<Configure>", lambda e, c=cv: self._set_canvas_bg(c, e))
+            self._pages[name] = cv
 
-        opts = ttk.LabelFrame(self.root, text="  Options  ")
-        opts.pack(fill="x", **pad)
-        self.share = tk.BooleanVar(value=self.settings["share"])
-        self.adopt = tk.BooleanVar(value=self.settings["adopt"])
-        self.enemy_sync = tk.BooleanVar(value=self.settings["enemy_sync"])
-        self.together = tk.BooleanVar(value=self.settings["travel_together"])
-        self.hud = tk.BooleanVar(value=self.settings["hud"])
-        self.check_updates = tk.BooleanVar(value=self.settings.get("check_updates", True))
-        ttk.Checkbutton(opts, text="Share progress (story, chests, munny, items)", variable=self.share,
-                        command=self._sync_role).pack(anchor="w", padx=10, pady=(4, 2))
-        self.adopt_box = ttk.Checkbutton(opts, text="Start from the host's progress (replaces mine in memory)",
-                                         variable=self.adopt)
-        self.adopt_box.pack(anchor="w", padx=28, pady=2)
-        ttk.Checkbutton(opts, text="Share enemies (the host's enemies drive the other player's)",
-                        variable=self.enemy_sync).pack(anchor="w", padx=10, pady=2)
-        ttk.Checkbutton(opts, text="Always travel together (instead of F6 to meet up)",
-                        variable=self.together).pack(anchor="w", padx=10, pady=2)
-        ttk.Checkbutton(opts, text="Show the other player's HP gauge on my HUD",
-                        variable=self.hud).pack(anchor="w", padx=10, pady=2)
-        ttk.Checkbutton(opts, text="Check for updates on startup",
-                        variable=self.check_updates).pack(anchor="w", padx=10, pady=(2, 8))
+        self._build_play(self._pages["play"])
+        self._build_options(self._pages["options"])
+        self._build_log(self._pages["log"])
+        self._build_sidebar()
+        self._show_page("play")
 
-        # The lobby: see each other, pick the run, Ready, and start together after a countdown (lobby.py)
-        lob = ttk.LabelFrame(self.root, text="  Lobby â€” start together  ")
-        lob.pack(fill="x", **pad)
-        row = ttk.Frame(lob)
-        row.pack(fill="x", padx=10, pady=(6, 2))
-        ttk.Label(row, text="My name:").pack(side="left")
-        self.name = tk.StringVar(value=self.settings["name"])
-        ttk.Entry(row, textvariable=self.name, width=16).pack(side="left", padx=8)
-        self.run = tk.StringVar(value=self.settings["run"])
-        ttk.Radiobutton(row, text="New game", value="new", variable=self.run,
-                        command=self._lobby_changed).pack(side="left", padx=(8, 2))
-        ttk.Radiobutton(row, text="Our saves", value="continue", variable=self.run,
-                        command=self._lobby_changed).pack(side="left", padx=2)
-        self.lobby_me = tk.StringVar(value="")
-        self.lobby_peer = tk.StringVar(value="")
-        self.lobby_note = tk.StringVar(value="Open the lobby on both PCs (the host first).")
-        ttk.Label(lob, textvariable=self.lobby_me, style="Muted.TLabel").pack(anchor="w", padx=10)
-        ttk.Label(lob, textvariable=self.lobby_peer, style="Muted.TLabel").pack(anchor="w", padx=10)
-        self.lobby_note_label = tk.Label(lob, textvariable=self.lobby_note, font=("Segoe UI", 9, "bold"),
-                                         anchor="w", bg=BG, fg=S_INFO)
-        self.lobby_note_label.pack(fill="x", padx=10, pady=2)
-        lrow = ttk.Frame(lob)
-        lrow.pack(fill="x", padx=10, pady=(2, 8))
-        self.lobby_btn = ttk.Button(lrow, text="Open lobby", command=self.open_lobby)
-        self.lobby_btn.pack(side="left")
-        self.ready_btn = ttk.Button(lrow, text="Ready", command=self.toggle_ready, state="disabled",
+        # Footer
+        tk.Frame(self.root, height=1, bg=BORDER).pack(fill="x")
+        _foot_cv = tk.Canvas(self.root, height=50, bg=BG, highlightthickness=0)
+        _foot_cv.pack(fill="x")
+        _foot_cv.bind("<Configure>", lambda e, c=_foot_cv: self._set_canvas_bg(c, e))
+        foot = tk.Frame(_foot_cv, bg=BG)
+        foot.place(x=4, y=4, relwidth=1.0, relheight=1.0, width=-8, height=-8)
+
+        self.start_btn = ttk.Button(foot, text="\u25b6  Start", command=self.start,
                                     style="Gold.TButton")
-        self.ready_btn.pack(side="left", padx=8)
-        self.leave_btn = ttk.Button(lrow, text="Leave", command=self.leave_lobby, state="disabled")
-        self.leave_btn.pack(side="left")
-
-        buttons = ttk.Frame(self.root)
-        buttons.pack(fill="x", padx=12, pady=(6, 2))
-        self.start_btn = ttk.Button(buttons, text="\u25b6  Start", command=self.start, style="Gold.TButton")
-        self.start_btn.pack(side="left")
-        self.stop_btn = ttk.Button(buttons, text="\u25a0  Stop", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=8)
-        self.echo_btn = ttk.Button(buttons, text="Solo echo test", command=self.echo_test)
-        self.echo_btn.pack(side="left")
-        ttk.Button(buttons, text="Remove leftover patches", command=self.unpatch).pack(side="right")
-
-        tools = ttk.Frame(self.root)
-        tools.pack(fill="x", padx=12, pady=(0, 6))
-        ttk.Button(tools, text="Open Mods Manager", command=self.open_mods_manager).pack(side="left")
-        ttk.Button(tools, text="Game folder...", command=self.pick_game).pack(side="left", padx=8)
-
-        sep = tk.Frame(self.root, height=1, bg=BORDER)
-        sep.pack(fill="x")
-        status = ttk.Frame(self.root)
-        status.pack(fill="x", padx=12, pady=4)
-        ttk.Label(status, text="STATUS", style="Muted.TLabel",
-                  font=("Segoe UI", 7, "bold")).pack(side="left")
+        self.start_btn.pack(side="left", padx=(8, 4), pady=6)
+        self.stop_btn = ttk.Button(foot, text="\u25a0  Stop", command=self.stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=4, pady=6)
+        self.echo_btn = ttk.Button(foot, text="Echo test", command=self.echo_test)
+        self.echo_btn.pack(side="left", padx=4, pady=6)
+        ttk.Label(foot, text="STATUS", style="Muted.TLabel",
+                  font=("Segoe UI", 7, "bold")).pack(side="left", padx=(16, 0), pady=6)
         self.status = tk.StringVar(value="Not running")
-        self.status_label = tk.Label(status, textvariable=self.status, font=("Segoe UI", 9, "bold"),
-                                     anchor="w", bg=BG, fg=FG2)
-        self.status_label.pack(side="left", padx=8, fill="x", expand=True)
+        self.status_label = tk.Label(foot, textvariable=self.status,
+                                     font=("Segoe UI", 9, "bold"), anchor="w", bg=BG, fg=FG2)
+        self.status_label.pack(side="left", padx=6, pady=6, fill="x", expand=True)
+        ttk.Button(foot, text="Remove patches", command=self.unpatch).pack(
+            side="right", padx=8, pady=6)
+        ttk.Button(foot, text="Game folder...", command=self.pick_game).pack(
+            side="right", padx=4, pady=6)
+        ttk.Button(foot, text="Mods Manager", command=self.open_mods_manager).pack(
+            side="right", padx=4, pady=6)
 
-        logf = ttk.Frame(self.root)
-        logf.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        self.log = tk.Text(logf, height=7, wrap="word", font=("Consolas", 8), state="disabled",
+    def _build_sidebar(self):
+        for i, (key, label) in enumerate([("play", "Play"), ("options", "Options"), ("log", "Log")]):
+            y = 14 + i * 52
+            self._nav_items[key] = self._draw_nav_item(key, label, y)
+
+    @staticmethod
+    def _rr(x1, y1, x2, y2, r=10):
+        return [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r,
+                x2,y2-r, x2,y2, x2-r,y2, x1+r,y2,
+                x1,y2, x1,y2-r, x1,y1+r, x1,y1]
+
+    def _draw_nav_item(self, key, label, y):
+        c = self._sidebar
+        x1, x2, y1, y2, r = 6, 214, y, y + 42, 10
+        cx = (y1 + y2) // 2
+
+        glow_o = c.create_polygon(self._rr(x1-4,y1-4,x2+4,y2+4,r+4),
+                                   smooth=True, fill="", outline="#003a55", width=5, state="hidden")
+        glow_m = c.create_polygon(self._rr(x1-1,y1-1,x2+1,y2+1,r+1),
+                                   smooth=True, fill="", outline="#0094b8", width=2, state="hidden")
+        btn    = c.create_polygon(self._rr(x1,y1,x2,y2,r),
+                                   smooth=True, fill="#07090f", outline="#1e2840", width=1)
+        txt    = c.create_text(x1+18, cx, text=label,
+                               font=("Segoe UI", 10, "bold"), fill=FG2, anchor="w")
+
+        def on_enter(e, go=glow_o, gm=glow_m, b=btn, t=txt):
+            c.itemconfig(go, state="normal")
+            c.itemconfig(gm, state="normal")
+            c.itemconfig(b, outline="#00c8e8", fill="#0a1830")
+            c.itemconfig(t, fill="#e0f8ff")
+
+        def on_leave(e, go=glow_o, gm=glow_m, b=btn, t=txt, k=key):
+            active = self._current_page == k
+            c.itemconfig(go, state="normal" if active else "hidden")
+            c.itemconfig(gm, state="normal" if active else "hidden")
+            c.itemconfig(b, outline="#00c8e8" if active else "#1e2840",
+                          fill="#0a1830"      if active else "#07090f")
+            c.itemconfig(t, fill=GOLD if active else FG2)
+
+        for item in (glow_o, glow_m, btn, txt):
+            c.tag_bind(item, "<Button-1>", lambda e, k=key: self._show_page(k))
+            c.tag_bind(item, "<Enter>", on_enter)
+            c.tag_bind(item, "<Leave>", on_leave)
+
+        return glow_o, glow_m, btn, txt
+
+    def _show_page(self, name):
+        for page in self._pages.values():
+            page.place_forget()
+        self._pages[name].place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        for key, (glow_o, glow_m, btn, txt) in self._nav_items.items():
+            active = (key == name)
+            self._sidebar.itemconfig(glow_o, state="normal" if active else "hidden")
+            self._sidebar.itemconfig(glow_m, state="normal" if active else "hidden")
+            self._sidebar.itemconfig(btn, outline="#00c8e8" if active else "#1e2840",
+                                      fill="#0a1830"       if active else "#07090f")
+            self._sidebar.itemconfig(txt, fill=GOLD if active else FG2)
+        self._current_page = name
+
+    def _kh_card(self, parent, title, side=None, expand=False, padx=0, pady=0):
+        """Styled section card with gold top line. Returns inner content Frame."""
+        CARD = "#0a0d18"
+        outer = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground="#1e2848")
+        pk = {"fill": "both" if expand else "x", "padx": padx, "pady": pady}
+        if side:
+            pk["side"] = side
+            if expand:
+                pk["expand"] = True
+        outer.pack(**pk)
+        tk.Frame(outer, height=2, bg=GOLD).pack(fill="x")
+        hdr = tk.Frame(outer, bg=CARD)
+        hdr.pack(fill="x", padx=10, pady=(5, 0))
+        tk.Label(hdr, text=title.upper(), bg=CARD, fg=GOLD,
+                 font=("Segoe UI", 7, "bold")).pack(side="left")
+        inner = tk.Frame(outer, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=8, pady=(2, 8))
+        return inner
+
+    def _kh_section_hdr(self, parent, text, top_pad=6):
+        if top_pad:
+            tk.Frame(parent, height=top_pad, bg=BG).pack(fill="x")
+        row = tk.Canvas(parent, height=20, bg=BG, highlightthickness=0)
+        row.pack(fill="x")
+        row.create_text(2, 10, text=text.upper(), font=("Segoe UI", 7, "bold"), fill=GOLD, anchor="w")
+        row.bind("<Configure>", lambda e, r=row: (r.delete("_ln"),
+                 r.create_line(0, 19, e.width, 19, fill=BORDER, tags="_ln")))
+
+    def _kh_opt(self, parent, text, value, var, peers, cmd=None, side=None, width=None, bg=None):
+        """Slim elegant option row — no box, left gold bar + diamond on select."""
+        h = 30
+        kw = {"height": h, "bg": bg or BG, "highlightthickness": 0}
+        if width:
+            kw["width"] = width
+        c = tk.Canvas(parent, **kw)
+        if side:
+            c.pack(side=side, padx=(0, 0), pady=(0, 2))
+        else:
+            c.pack(fill="x", pady=(0, 2))
+        peers.append(c)
+
+        def _draw(hover=False):
+            w = c.winfo_width()
+            if w < 4:
+                return
+            c.delete("all")
+            active = var.get() == value
+            mid = h // 2
+            if active:
+                c.create_rectangle(0, 4, 3, h-4, fill=GOLD, outline="")
+                c.create_text(11, mid, text="◆", font=("Segoe UI", 6), fill=GOLD, anchor="w")
+                c.create_text(22, mid, text=text, font=("Segoe UI", 9, "bold"), fill=FG, anchor="w")
+            elif hover:
+                c.create_rectangle(0, 4, 2, h-4, fill=FG2, outline="")
+                c.create_text(11, mid, text="◇", font=("Segoe UI", 6), fill=FG2, anchor="w")
+                c.create_text(22, mid, text=text, font=("Segoe UI", 9), fill="#b8b4a4", anchor="w")
+            else:
+                c.create_text(11, mid, text="◇", font=("Segoe UI", 6), fill="#2a2c3a", anchor="w")
+                c.create_text(22, mid, text=text, font=("Segoe UI", 9), fill=FG2, anchor="w")
+
+        c._draw = _draw
+
+        def _click(e):
+            var.set(value)
+            for p in peers:
+                if hasattr(p, "_draw"):
+                    p._draw()
+            if cmd:
+                cmd()
+
+        c.bind("<Configure>", lambda e: _draw())
+        c.bind("<Button-1>", _click)
+        c.bind("<Enter>",    lambda e: _draw(hover=True))
+        c.bind("<Leave>",    lambda e: _draw(hover=False))
+        return c
+
+    def _kh_toggle(self, parent, text, value, var, peers, cmd=None, side=None, width=None):
+        h = 52
+        kw = {"height": h, "bg": BG, "highlightthickness": 0}
+        if width:
+            kw["width"] = width
+        c = tk.Canvas(parent, **kw)
+        if side:
+            c.pack(side=side, padx=(0, 4), pady=(0, 3))
+        else:
+            c.pack(fill="x", pady=(0, 3))
+        peers.append(c)
+
+        def _draw(hover=False):
+            w = c.winfo_width()
+            if w < 4:
+                return
+            c.delete("all")
+            active = var.get() == value
+            x1, x2, y1, y2, r = 1, w-2, 1, h-2, 9
+            c.create_polygon(self._rr(x1,y1,x2,y2,r),
+                             smooth=True,
+                             fill="#0e1420" if active else ("#0a0e18" if hover else "#07090f"),
+                             outline=GOLD if active else ("#2a3858" if hover else "#1e2840"), width=1)
+            c.create_text(16, h//2, text=text,
+                          font=("Segoe UI", 9, "bold") if active else ("Segoe UI", 9),
+                          fill=FG if active else (FG if hover else FG2),
+                          anchor="w")
+
+        c._draw = _draw
+
+        def _click(e):
+            var.set(value)
+            for p in peers:
+                if hasattr(p, "_draw"):
+                    p._draw()
+            if cmd:
+                cmd()
+
+        c.bind("<Configure>", lambda e: _draw())
+        c.bind("<Button-1>", _click)
+        c.bind("<Enter>",    lambda e: _draw(hover=True))
+        c.bind("<Leave>",    lambda e: _draw(hover=False))
+        return c
+
+    def _kh_action_btn(self, parent, text, cmd, style="normal", width=None, side=None, bg=None):
+        h = 46
+        kw = {"height": h, "bg": bg or BG, "highlightthickness": 0}
+        if width:
+            kw["width"] = width
+        c = tk.Canvas(parent, **kw)
+        pk = {}
+        if side:
+            pk["side"] = side
+            pk["padx"] = (0, 5)
+        else:
+            pk["fill"] = "x"
+        c.pack(**pk)
+        c._text = text
+        c._style = style
+        c._disabled = False
+
+        def _draw(hover=False):
+            w = c.winfo_width()
+            if w < 4:
+                return
+            c.delete("all")
+            is_gold = c._style == "gold"
+            x1, x2, y1, y2, r = 1, w-2, 1, h-2, 8
+            if c._disabled:
+                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
+                                 fill="#050709", outline="#0d1428", width=1)
+                c.create_text(w//2, h//2, text=c._text, font=("Segoe UI", 9, "bold"),
+                              fill=FG2, anchor="center")
+                return
+            if hover:
+                gc = "#504010" if is_gold else "#003a55"
+                mc = "#a07020" if is_gold else "#0094b8"
+                c.create_polygon(self._rr(x1-4,y1-4,x2+4,y2+4,r+4),
+                                 smooth=True, fill="", outline=gc, width=6)
+                c.create_polygon(self._rr(x1-1,y1-1,x2+1,y2+1,r+1),
+                                 smooth=True, fill="", outline=mc, width=2)
+            c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
+                             fill="#0a1830" if hover else "#07090f",
+                             outline=(GOLD_HI if is_gold else "#00c8e8") if hover
+                                     else (GOLD if is_gold else "#1e2840"),
+                             width=1)
+            c.create_text(w//2, h//2, text=c._text, font=("Segoe UI", 9, "bold"),
+                          fill=(GOLD_HI if hover else GOLD) if is_gold
+                               else ("#e0f8ff" if hover else FG),
+                          anchor="center")
+
+        def kh_configure(disabled=None, text=None, style=None):
+            if disabled is not None:
+                c._disabled = disabled
+            if text is not None:
+                c._text = text
+            if style is not None:
+                c._style = style
+            _draw()
+
+        c.kh_configure = kh_configure
+        c.bind("<Configure>", lambda e: _draw())
+        c.bind("<Enter>",     lambda e: not c._disabled and _draw(hover=True))
+        c.bind("<Leave>",     lambda e: _draw())
+        c.bind("<Button-1>",  lambda e: not c._disabled and cmd())
+        return c
+
+    def _build_play(self, p):
+        self.play_as = tk.StringVar(value=self.settings["play_as"])
+        self.role    = tk.StringVar(value=self.settings["role"])
+        self.address = tk.StringVar(value=self.settings["address"])
+
+        # Fixed-width content block — does not stretch to fill the window
+        w = tk.Frame(p, bg=BG)
+        w.pack(anchor="nw", padx=20, pady=20)
+        tk.Frame(w, width=760, height=1, bg=BG).pack()  # invisible spacer forces width
+
+        def sec_lbl(text):
+            tk.Label(w, text=text, bg=BG, fg=GOLD,
+                     font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=4, pady=(6, 3))
+
+        def divider():
+            tk.Frame(w, height=1, bg=BORDER).pack(fill="x")
+
+        # ── I PLAY AS ───────────────────────────────────────────────────────
+        divider()
+        sec_lbl("I PLAY AS")
+        top_pa = tk.Frame(w, bg=BG)
+        top_pa.pack(fill="x")
+        top_pa.columnconfigure(0, weight=1)
+        top_pa.columnconfigure(1, weight=1)
+        pa_peers = []
+        pa_l = tk.Frame(top_pa, bg=BG)
+        pa_l.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+        pa_r = tk.Frame(top_pa, bg=BG)
+        pa_r.grid(row=0, column=1, sticky="nsew")
+        self._kh_toggle(pa_l, "Sora", "sora", self.play_as, pa_peers)
+        self._kh_toggle(pa_r, "Roxas  (Roxas Complete on)", "roxas", self.play_as, pa_peers)
+
+        # ── CONNECTION ──────────────────────────────────────────────────────
+        divider()
+        sec_lbl("CONNECTION")
+        top_cn = tk.Frame(w, bg=BG)
+        top_cn.pack(fill="x")
+        top_cn.columnconfigure(0, weight=1)
+        top_cn.columnconfigure(1, weight=1)
+        cn_peers = []
+        cn_l = tk.Frame(top_cn, bg=BG)
+        cn_l.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+        cn_r = tk.Frame(top_cn, bg=BG)
+        cn_r.grid(row=0, column=1, sticky="nsew")
+        self._kh_toggle(cn_l, "Host  (my game runs the enemies)", "host",
+                        self.role, cn_peers, self._sync_role)
+        self._kh_toggle(cn_r, "Join a friend", "join",
+                        self.role, cn_peers, self._sync_role)
+
+        self._addr_row = tk.Frame(w, bg=BG)
+        self._addr_row.pack(anchor="w", pady=(5, 0))
+        if RELAY_URL:
+            self._code_var = tk.StringVar(value=self.settings.get("address", ""))
+            tk.Label(self._addr_row, text="Lobby code:", bg=BG, fg=FG2,
+                     font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
+            self.address_entry = ttk.Entry(self._addr_row, textvariable=self._code_var,
+                                           width=7, font=("Segoe UI", 11, "bold"))
+            self.address_entry.pack(side="left", padx=(6, 0))
+        else:
+            tk.Label(self._addr_row, text="Friend's address:", bg=BG, fg=FG2,
+                     font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
+            self.address_entry = ttk.Entry(self._addr_row, textvariable=self.address, width=18)
+            self.address_entry.pack(side="left", padx=(6, 0))
+
+        # ── LOBBY ───────────────────────────────────────────────────────────
+        divider()
+        self.lobby_me   = tk.StringVar(value="")
+        self.lobby_peer = tk.StringVar(value="")
+        self.lobby_note = tk.StringVar(value="")
+        # Big code display (relay mode: host shows their code here)
+        self._code_display = tk.Label(w, text="", bg=BG, fg=GOLD,
+                                      font=("Segoe UI", 28, "bold"), anchor="w")
+        if RELAY_URL:
+            self._code_display.pack(anchor="w", padx=4)
+        ttk.Label(w, textvariable=self.lobby_me,   style="Muted.TLabel").pack(anchor="w", padx=4, pady=(4, 0))
+        ttk.Label(w, textvariable=self.lobby_peer, style="Muted.TLabel").pack(anchor="w", padx=4)
+        self.lobby_note_label = tk.Label(w, textvariable=self.lobby_note,
+                                         font=("Segoe UI", 9, "bold"), anchor="w", bg=BG, fg=S_INFO)
+        self.lobby_note_label.pack(fill="x", padx=4, pady=(2, 4))
+
+        brow = tk.Frame(w, bg=BG)
+        brow.pack(anchor="w")
+        lbl0 = "Host lobby" if self.role.get() == "host" else "Join lobby"
+        self.lobby_btn = self._kh_action_btn(brow, lbl0, self.open_lobby,
+                                              width=130, side="left")
+        self.ready_btn = self._kh_action_btn(brow, "Ready", self.toggle_ready,
+                                              style="gold", width=110, side="left")
+        self.leave_btn = self._kh_action_btn(brow, "Leave", self.leave_lobby,
+                                              width=90, side="left")
+        self.ready_btn.kh_configure(disabled=True)
+        self.leave_btn.kh_configure(disabled=True)
+
+    def _kh_check(self, parent, text, var, cmd=None):
+        """Single on/off KH-style toggle for a BooleanVar."""
+        h = 52
+        c = tk.Canvas(parent, height=h, bg=BG, highlightthickness=0)
+        c.pack(fill="x", pady=(0, 3))
+        c._disabled = False
+
+        def _draw(hover=False):
+            cw = c.winfo_width()
+            if cw < 4:
+                return
+            c.delete("all")
+            active = var.get()
+            x1, x2, y1, y2, r = 1, cw-2, 1, h-2, 9
+            if c._disabled:
+                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
+                                 fill="#050709", outline="#0d1428", width=1)
+                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9),
+                              fill=FG2, anchor="center")
+                return
+            if active:
+                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
+                                 fill="#0e1420", outline=GOLD, width=1)
+                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9, "bold"),
+                              fill=FG, anchor="center")
+            elif hover:
+                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
+                                 fill="#0a0e18", outline="#2a3858", width=1)
+                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9),
+                              fill=FG, anchor="center")
+            else:
+                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
+                                 fill="#07090f", outline="#1e2840", width=1)
+                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9),
+                              fill=FG2, anchor="center")
+
+        def _click(e):
+            if c._disabled:
+                return
+            var.set(not var.get())
+            _draw()
+            if cmd:
+                cmd()
+
+        def kh_set_disabled(state):
+            c._disabled = state
+            _draw()
+
+        c.kh_set_disabled = kh_set_disabled
+        c.bind("<Configure>", lambda e: _draw())
+        c.bind("<Button-1>", _click)
+        c.bind("<Enter>",    lambda e: _draw(hover=True))
+        c.bind("<Leave>",    lambda e: _draw(hover=False))
+        return c
+
+    def _build_options(self, p):
+        self.name = tk.StringVar(value=self.settings["name"])
+        self.run  = tk.StringVar(value=self.settings["run"])
+        self.share        = tk.BooleanVar(value=self.settings["share"])
+        self.adopt        = tk.BooleanVar(value=self.settings["adopt"])
+        self.enemy_sync   = tk.BooleanVar(value=self.settings["enemy_sync"])
+        self.together     = tk.BooleanVar(value=self.settings["travel_together"])
+        self.hud          = tk.BooleanVar(value=self.settings["hud"])
+        self.check_updates = tk.BooleanVar(value=self.settings.get("check_updates", True))
+
+        w = tk.Frame(p, bg=BG)
+        w.pack(anchor="nw", padx=20, pady=20)
+        tk.Frame(w, width=760, height=1, bg=BG).pack()
+
+        def sec_lbl(text):
+            tk.Label(w, text=text, bg=BG, fg=GOLD,
+                     font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=4, pady=(6, 3))
+
+        def divider():
+            tk.Frame(w, height=1, bg=BORDER).pack(fill="x")
+
+        # ── SESSION ─────────────────────────────────────────────────────────
+        divider()
+        sec_lbl("SESSION")
+        nrow = tk.Frame(w, bg=BG)
+        nrow.pack(anchor="w", pady=(0, 6))
+        tk.Label(nrow, text="My name:", bg=BG, fg=FG2,
+                 font=("Segoe UI", 9)).pack(side="left", padx=(4, 0))
+        ttk.Entry(nrow, textvariable=self.name, width=16).pack(side="left", padx=8)
+
+        run_peers = []
+        run_row = tk.Frame(w, bg=BG)
+        run_row.pack(fill="x")
+        run_row.columnconfigure(0, weight=1)
+        run_row.columnconfigure(1, weight=1)
+        rn_l = tk.Frame(run_row, bg=BG)
+        rn_l.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+        rn_r = tk.Frame(run_row, bg=BG)
+        rn_r.grid(row=0, column=1, sticky="nsew")
+        self._kh_toggle(rn_l, "New game", "new", self.run, run_peers, self._lobby_changed)
+        self._kh_toggle(rn_r, "Our saves", "continue", self.run, run_peers, self._lobby_changed)
+
+        # ── PROGRESS ────────────────────────────────────────────────────────
+        divider()
+        sec_lbl("PROGRESS")
+        self._kh_check(w, "Share progress  (story, chests, munny, items)",
+                       self.share, self._sync_role)
+        self.adopt_box = self._kh_check(
+            w, "Start from the host's progress  (replaces mine in memory)", self.adopt)
+        self._kh_check(w, "Share enemies  (the host's enemies drive the other player's)",
+                       self.enemy_sync)
+
+        # ── GAMEPLAY ────────────────────────────────────────────────────────
+        divider()
+        sec_lbl("GAMEPLAY")
+        self._kh_check(w, "Always travel together  (instead of F6 to meet up)", self.together)
+        self._kh_check(w, "Show the other player's HP gauge on my HUD", self.hud)
+
+        # ── APP ─────────────────────────────────────────────────────────────
+        divider()
+        sec_lbl("APP")
+        self._kh_check(w, "Check for updates on startup", self.check_updates)
+
+    def _build_log(self, p):
+        logf = ttk.Frame(p)
+        logf.pack(fill="both", expand=True)
+        self.log = tk.Text(logf, wrap="word", font=("Consolas", 8), state="disabled",
                            bg=LOG_BG, fg=LOG_FG, insertbackground=FG, relief="flat",
                            selectbackground=GOLD, selectforeground=BG, padx=6, pady=4,
                            highlightthickness=1, highlightbackground=BORDER)
@@ -432,8 +905,18 @@ class Launcher:
 
     def _sync_role(self):
         joining = self.role.get() == "join"
-        self.address_entry.configure(state="normal" if joining else "disabled")
-        self.adopt_box.configure(state="normal" if joining and self.share.get() else "disabled")
+        if RELAY_URL:
+            # Relay mode: code entry only shown for joiner; host gets code from relay
+            if joining:
+                self._addr_row.pack(anchor="w", pady=(5, 0))
+            else:
+                self._addr_row.pack_forget()
+            self.address_entry.configure(state="normal")
+        else:
+            self.address_entry.configure(state="normal" if joining else "disabled")
+        self.adopt_box.kh_set_disabled(not (joining and self.share.get()))
+        if hasattr(self, "lobby_btn"):
+            self.lobby_btn.kh_configure(text="Join lobby" if joining else "Host lobby")
 
     def write(self, text):
         self.log.configure(state="normal")
@@ -531,23 +1014,39 @@ class Launcher:
     def open_lobby(self):
         if getattr(self, "lobby", None) or self.proc:
             return
-        if self.role.get() == "join" and not re.match(r"^[\w.\-:]+$", self.address.get().strip()):
-            self.set_lobby_note("Type your friend's address first (for example 192.168.1.20)", S_ERR)
-            return
         sys.path.insert(0, HERE)
-        from lobby import Lobby
         self.save_settings()
-        self.lobby = Lobby(self.role.get(), self.address.get().strip(), self._me())
+        if RELAY_URL:
+            from lobby import P2PLobby
+            joining = self.role.get() == "join"
+            code = self._code_var.get().strip().upper() if joining else ""
+            if joining and not re.match(r"^[A-Z]{4}$", code):
+                self.set_lobby_note("Enter the 4-letter code your friend shared", S_ERR)
+                return
+            self.set_lobby_note("Connecting — discovering your public address...", S_WARN)
+            self.lobby = P2PLobby(self.role.get(), code, self._me())
+        else:
+            from lobby import Lobby
+            if self.role.get() == "join" and not re.match(r"^[\w.\-:]+$", self.address.get().strip()):
+                self.set_lobby_note("Type your friend's address first (for example 192.168.1.20)", S_ERR)
+                return
+            self.lobby = Lobby(self.role.get(), self.address.get().strip(), self._me())
         if self.lobby.error:
             self.set_lobby_note(self.lobby.error, S_ERR)
             self.lobby = None
             return
         self.go_at = None
-        self.lobby_btn.configure(state="disabled")
-        self.ready_btn.configure(state="normal", text="Ready")
-        self.leave_btn.configure(state="normal")
-        self.set_lobby_note("In the lobby: waiting for your friend..." if self.role.get() == "host"
-                            else "Looking for your friend's lobby...", S_WARN)
+        self.lobby_btn.kh_configure(disabled=True)
+        self.ready_btn.kh_configure(disabled=False, text="Ready")
+        self.leave_btn.kh_configure(disabled=False)
+        if RELAY_URL and self.role.get() == "host":
+            self._code_display.configure(text=self.lobby.code or "")
+            self.set_lobby_note("Share this code with your friend, then both press Ready.", S_WARN)
+        elif RELAY_URL:
+            self.set_lobby_note("Connected — waiting for host to open the lobby...", S_WARN)
+        else:
+            self.set_lobby_note("In the lobby: waiting for your friend..." if self.role.get() == "host"
+                                else "Looking for your friend's lobby...", S_WARN)
 
     def _lobby_changed(self):
         if getattr(self, "lobby", None):
@@ -558,17 +1057,19 @@ class Launcher:
             return
         ready = not self.lobby.me["ready"]
         self.lobby.set(ready=ready, **self._me())
-        self.ready_btn.configure(text="Not ready" if ready else "Ready")
+        self.ready_btn.kh_configure(text="Not ready" if ready else "Ready")
 
     def leave_lobby(self):
         if getattr(self, "lobby", None):
             self.lobby.close()
         self.lobby, self.go_at = None, None
-        self.lobby_btn.configure(state="normal")
-        self.ready_btn.configure(state="disabled", text="Ready")
-        self.leave_btn.configure(state="disabled")
+        self.lobby_btn.kh_configure(disabled=False)
+        self.ready_btn.kh_configure(disabled=True, text="Ready")
+        self.leave_btn.kh_configure(disabled=True)
         self.lobby_me.set("")
         self.lobby_peer.set("")
+        if RELAY_URL:
+            self._code_display.configure(text="")
         self.set_lobby_note("Left the lobby.")
 
     def set_lobby_note(self, text, color=S_INFO):
@@ -616,16 +1117,18 @@ class Launcher:
         if self.go_at and time.time() - self.go_at > GO_GRACE:
             lobby.close()
             self.lobby = None
-            self.lobby_btn.configure(state="normal")
-            self.ready_btn.configure(state="disabled", text="Ready")
-            self.leave_btn.configure(state="disabled")
+            self.lobby_btn.kh_configure(disabled=False)
+            self.ready_btn.kh_configure(disabled=True, text="Ready")
+            self.leave_btn.kh_configure(disabled=True)
             self.start()   # (the game started if it isn't running; co-op once the save is loaded)
 
     # --- running main.py ----------------------------------------------------------------------------------
     def command(self):
         cmd = [python_exe(), "-u", os.path.join(HERE, "main.py"), self.role.get()]
         if self.role.get() == "join":
-            cmd.append(self.address.get().strip())
+            # In P2P mode use the STUN-discovered host IP; fall back to typed address
+            p2p_ip = getattr(getattr(self, "lobby", None), "peer_public_ip", None)
+            cmd.append(p2p_ip or (self._code_var.get().strip() if RELAY_URL else self.address.get().strip()))
         cmd.append("--v2")
         cmd += ["--play-as", self.play_as.get()]
         if not self.share.get():
@@ -766,7 +1269,7 @@ class Launcher:
         self.start_btn.configure(state="disabled")
         self.echo_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
-        self.set_status("Echo test running â€” load a save and walk through a door", S_WARN)
+        self.set_status("Echo test running \u2014 load a save and walk through a door", S_WARN)
 
     def stop(self):
         if self.waiting_since and not self.proc:  # still waiting for a save: just stop waiting
@@ -862,7 +1365,8 @@ class Launcher:
         self.stop_btn.configure(state="disabled")
 
     def save_settings(self):
-        self.settings.update(role=self.role.get(), play_as=self.play_as.get(), address=self.address.get().strip(),
+        addr = self._code_var.get().strip().upper() if RELAY_URL else self.address.get().strip()
+        self.settings.update(role=self.role.get(), play_as=self.play_as.get(), address=addr,
                              share=self.share.get(),
                              adopt=self.adopt.get(), enemy_sync=self.enemy_sync.get(),
                              travel_together=self.together.get(), hud=self.hud.get(),
@@ -894,7 +1398,6 @@ class Launcher:
 if __name__ == "__main__":
     root = tk.Tk()
     Launcher(root)
+    root.geometry("1280x800")
+    root.resizable(False, False)
     root.mainloop()
-
-
-

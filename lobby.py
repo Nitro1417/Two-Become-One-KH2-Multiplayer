@@ -1,10 +1,10 @@
 """The launcher's lobby: before the game is loaded, both players see each other (name, character, co-op version),
 pick the run (a new game or their saves), press Ready, and start together after a countdown.
 
-On the co-op's own port (UDP 27015, net.py), so nothing more needs forwarding: the host's lobby listens there, the
-joiner's sends to it from a port of its own. Each side sends its state twice a second (LOBBY_MAGIC + JSON); the host
-runs the countdown once both are ready and sends what's left of it, so both count down together whatever their
-clocks. The lobby lets the port go before main.py takes it (close()).
+Direct mode (SIGNAL_URL = ""): uses UDP 27015 directly — requires port forwarding.
+P2P mode   (SIGNAL_URL set): STUN + UDP hole punching via a lightweight signal server.
+  Most connections go fully peer-to-peer. Strict-NAT fallback relays lobby traffic through
+  the signal server (game traffic is always direct — it starts after the lobby handshake).
 """
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ import time
 
 LOBBY_MAGIC = b"KH2L"
 PORT = 27015
+# Set to "yourhost:7420" (no https://) after deploying signal_server.py.
+# Leave empty to use direct UDP (requires the host to forward port 27015).
+SIGNAL_URL = "viaduct.proxy.rlwy.net:44996"
+RELAY_URL  = SIGNAL_URL   # kept for backward compat with launcher imports
 SEND_EVERY = 0.5
 PEER_STALE = 3.0       # seconds without a message: the other player has left the lobby
 COUNTDOWN = 3.0
@@ -146,3 +150,274 @@ class Lobby:
             self.remaining = remaining
             if remaining <= 0.25:   # (the host's last message before it lets the port go may not be its 0)
                 self.go = True
+
+
+class P2PLobby:
+    """STUN + UDP hole-punching lobby via signal_server.py.
+
+    Host: code assigned by signal server, available as self.code after __init__.
+    Joiner: pass the host's code as the `code` argument.
+
+    After a successful lobby (self.go = True):
+      self.peer_public_ip  — host's STUN-discovered IP (joiner passes this to main.py)
+    """
+
+    _PUNCH_MSG = b"KH2PUNCH"
+
+    def __init__(self, role: str, code: str, me: dict, signal_url: str = SIGNAL_URL):
+        self.role    = role
+        self.me      = dict(me, version=version(), ready=False)
+        self.peer_state, self.peer_seen = None, 0.0
+        self.countdown_end   = None
+        self.remaining       = None
+        self.go              = False
+        self.error           = None
+        self.code            = None
+        self.peer_public_ip  = None   # filled after hole punch; joiner passes to main.py
+        self.lock            = threading.Lock()
+        self._udp            = None   # UDP socket (direct mode)
+        self._tcp            = None   # TCP socket (relay fallback)
+        self._mode           = None   # "direct" | "relay"
+        self._peer_ep        = None   # (ip, port)
+        self._buf            = b""
+        self.running         = False
+
+        # ── connect to signal server ──────────────────────────────────────
+        sig_host, _, sig_port_s = signal_url.rpartition(":")
+        sig_host = sig_host or signal_url
+        sig_port = int(sig_port_s) if sig_port_s.isdigit() else 7420
+        try:
+            sig = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sig.settimeout(10)
+            sig.connect((socket.gethostbyname(sig_host), sig_port))
+        except OSError as exc:
+            self.error = f"can't reach server: {exc}"
+            return
+
+        # ── create UDP socket and discover our public endpoint via STUN ──
+        try:
+            udp_port = PORT if role == "host" else 0
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp.bind(("0.0.0.0", udp_port))
+            from stun import get_public_endpoint
+            my_ip, my_port = get_public_endpoint(udp)
+            my_ep = f"{my_ip}:{my_port}"
+        except OSError as exc:
+            self.error = f"STUN failed: {exc}"
+            sig.close()
+            return
+
+        # ── handshake with signal server ──────────────────────────────────
+        try:
+            if role == "host":
+                self._jsend(sig, {"role": "host", "ep": my_ep})
+                r = self._jrecv(sig, timeout=10)
+                if "error" in r:
+                    self.error = f"server: {r['error']}"
+                    sig.close(); udp.close(); return
+                self.code = r.get("code", "")
+                # wait for joiner (server sends peer ep once they connect)
+                r = self._jrecv(sig, timeout=ROOM_TTL if "ROOM_TTL" in dir() else 600)
+                if "error" in r or "peer" not in r:
+                    self.error = "no one joined the lobby"
+                    sig.close(); udp.close(); return
+            else:
+                self._jsend(sig, {"role": "join", "code": code.upper(), "ep": my_ep})
+                r = self._jrecv(sig, timeout=10)
+                if "error" in r:
+                    self.error = "lobby not found — check the code"
+                    sig.close(); udp.close(); return
+                self.code = code.upper()
+        except OSError as exc:
+            self.error = f"server error: {exc}"
+            sig.close(); udp.close()
+            return
+
+        peer_ep_str = r.get("peer", "")
+        peer_ip, peer_port_s = peer_ep_str.rsplit(":", 1)
+        peer_port = int(peer_port_s)
+        self._peer_ep       = (peer_ip, peer_port)
+        self.peer_public_ip = peer_ip
+
+        # ── hole punch ────────────────────────────────────────────────────
+        punched = self._punch(udp, self._peer_ep)
+        self._jsend(sig, {"ok": punched})
+        r = self._jrecv(sig, timeout=10)
+
+        if r.get("direct"):
+            self._udp  = udp
+            self._mode = "direct"
+            sig.close()
+        else:
+            # relay fallback: lobby traffic goes through signal server TCP
+            self._tcp  = sig
+            self._mode = "relay"
+            udp.close()
+
+        self.running = True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    # ── helpers ───────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _jsend(sock: socket.socket, obj: dict):
+        sock.sendall((json.dumps(obj) + "\n").encode())
+
+    @staticmethod
+    def _jrecv(sock: socket.socket, timeout: float = 15.0) -> dict:
+        buf = b""
+        sock.settimeout(timeout)
+        while b"\n" not in buf:
+            c = sock.recv(1)
+            if not c:
+                return {}
+            buf += c
+        try:
+            return json.loads(buf.decode("utf-8", errors="replace").strip())
+        except ValueError:
+            return {}
+
+    def _punch(self, udp: socket.socket, peer: tuple, attempts: int = 25,
+               interval: float = 0.1) -> bool:
+        """Send UDP punch packets; return True when we receive one back."""
+        udp.settimeout(interval)
+        for _ in range(attempts):
+            try:
+                udp.sendto(self._PUNCH_MSG, peer)
+            except OSError:
+                pass
+            try:
+                data, addr = udp.recvfrom(64)
+                if data == self._PUNCH_MSG and addr == peer:
+                    for _ in range(3):   # a few more for NAT table stability
+                        udp.sendto(self._PUNCH_MSG, peer)
+                    return True
+            except socket.timeout:
+                pass
+            except OSError:
+                pass
+        return False
+
+    # ── public interface (matches Lobby) ──────────────────────────────────
+
+    def set(self, **changes):
+        with self.lock:
+            self.me.update(changes)
+            if not self.me["ready"]:
+                self.countdown_end = None
+
+    def peer(self):
+        with self.lock:
+            return self.peer_state if time.time() - self.peer_seen < PEER_STALE else None
+
+    def close(self):
+        self.running = False
+        for s in (self._udp, self._tcp):
+            if s:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    # ── network loop ──────────────────────────────────────────────────────
+
+    def _loop(self):
+        last_send = 0.0
+        while self.running:
+            now = time.time()
+            if now - last_send >= SEND_EVERY:
+                last_send = now
+                self._send_msg()
+            if self._mode == "direct":
+                self._recv_udp()
+            else:
+                self._recv_tcp()
+            self._tick()
+
+    def _send_msg(self):
+        with self.lock:
+            payload = LOBBY_MAGIC + json.dumps(
+                dict(self.me, remaining=self.remaining if self.role == "host" else None)
+            ).encode()
+        if self._mode == "direct":
+            try:
+                self._udp.sendto(payload, self._peer_ep)
+            except OSError:
+                pass
+        else:
+            try:
+                self._tcp.sendall(len(payload).to_bytes(4, "big") + payload)
+            except OSError:
+                pass
+
+    def _recv_udp(self):
+        self._udp.settimeout(0.1)
+        try:
+            data, _ = self._udp.recvfrom(2048)
+            if not data.startswith(LOBBY_MAGIC):
+                return   # ignore punch packets and stray datagrams
+            self._process(data[len(LOBBY_MAGIC):])
+        except (socket.timeout, OSError):
+            pass
+
+    def _recv_tcp(self):
+        self._tcp.settimeout(0.1)
+        try:
+            chunk = self._tcp.recv(4096)
+            if not chunk:
+                self.running = False
+                return
+            self._buf += chunk
+        except socket.timeout:
+            return
+        except OSError:
+            if self.running:
+                self.running = False
+            return
+        while len(self._buf) >= 4:
+            n = int.from_bytes(self._buf[:4], "big")
+            if len(self._buf) < 4 + n:
+                break
+            data, self._buf = self._buf[4:4 + n], self._buf[4 + n:]
+            if data.startswith(LOBBY_MAGIC):
+                self._process(data[len(LOBBY_MAGIC):])
+
+    def _process(self, raw: bytes):
+        try:
+            state = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return
+        if not isinstance(state, dict):
+            return
+        with self.lock:
+            self.peer_state, self.peer_seen = state, time.time()
+        if state.get("remaining") is not None and self.role == "join":
+            self._follow(state["remaining"])
+
+    def _tick(self):
+        if self.role != "host":
+            return
+        peer = self.peer()
+        with self.lock:
+            both = self.me["ready"] and peer is not None and peer.get("ready")
+            if not both:
+                self.countdown_end, self.remaining = None, None
+                return
+            if self.countdown_end is None:
+                self.countdown_end = time.time() + COUNTDOWN
+            self.remaining = max(0.0, self.countdown_end - time.time())
+            if self.remaining <= 0:
+                self.go = True
+
+    def _follow(self, remaining):
+        with self.lock:
+            if not self.me["ready"]:
+                self.remaining = None
+                return
+            self.remaining = remaining
+            if remaining <= 0.25:
+                self.go = True
+
+
+# Keep old name as alias for any code that imported it directly.
+RelayLobby = P2PLobby
