@@ -16,6 +16,8 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+VERSION = "1.0.0"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
 STOP_FLAG = os.path.join(HERE, "stop.flag")
@@ -192,7 +194,7 @@ class Launcher:
             self.settings.update(json.load(open(SETTINGS)))
         except (OSError, ValueError):
             pass
-        root.title("KH2 Co-op")
+        root.title(f"KH2 Co-op  v{VERSION}")
         root.configure(bg=BG)
         root.geometry("740x480")
         root.minsize(640, 400)
