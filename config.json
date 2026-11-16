@@ -1,0 +1,67 @@
+{
+  "_comment": "KH2 Final Mix (Steam). Fill in addresses found with Cheat Engine. Offsets are relative to the game's .exe base unless noted. A value of null means 'not found yet'.",
+  "process_name": "KINGDOM HEARTS II FINAL MIX.exe",
+  "network": {
+    "port": 27015,
+    "send_rate_hz": 60
+  },
+  "addresses": {
+    "_comment": "Each entry is a pointer chain: start at exe_base + base, then for each offset: read 8-byte pointer, add offset. Empty 'offsets' means a static address.",
+    "sora_pos": {
+      "base": "0xABCFE8",
+      "offsets": [
+        "0x670"
+      ],
+      "_note": "verified visually and across 3 rooms; party table at exe+0xABCFE8 = [Sora, Donald, Goofy] object pointers, position at +0x670"
+    },
+    "sora_rot": {
+      "base": "0xABCFE8",
+      "offsets": [
+        "0x68C"
+      ],
+      "_note": "yaw radians (+0x680 = sin, 0, cos); not write-tested"
+    },
+    "partner_pos": {
+      "base": "0xABCFF0",
+      "offsets": [
+        "0x670"
+      ],
+      "_note": "party slot 1 = DONALD (verified visually); Roxas will replace this slot"
+    },
+    "partner_rot": {
+      "base": "0xABCFF0",
+      "offsets": [
+        "0x68C"
+      ],
+      "_note": "Donald yaw"
+    },
+    "room_id": {
+      "base": "0x717008",
+      "offsets": [],
+      "_note": "world byte + room byte (from GoA ROM Lua, verified)"
+    },
+    "partner2_pos": {
+      "base": "0xABCFF8",
+      "offsets": [
+        "0x670"
+      ],
+      "_note": "party slot 2 = GOOFY (verified visually)"
+    },
+    "partner_facing": {
+      "base": "0xABCFF0",
+      "offsets": [
+        "0x680"
+      ],
+      "_note": "Donald facing vector (sin yaw, 0, cos yaw)"
+    },
+    "sora_anim": {
+      "base": "0xABCFE8",
+      "offsets": [
+        "0x180"
+      ],
+      "_note": "Sora's animation index (0 stand, 1 walk, 2 run, 4 jump, 205 glide, 181 attack...)"
+    }
+  },
+  "sync_animation": true,
+  "_sync_animation_note": "Stand/walk/run sync via two patches (anim_hook.py). Fixed crash 2026-10-12; 86 switches, no crash. Disable with --no-anim."
+}

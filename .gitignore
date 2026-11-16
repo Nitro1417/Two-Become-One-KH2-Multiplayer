@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+launcher.json
+stop.flag
+revive_test.txt
+anim_log.txt
+*.log
+version.txt
