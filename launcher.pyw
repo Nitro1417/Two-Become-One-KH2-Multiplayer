@@ -753,10 +753,20 @@ class Launcher:
         self.lobby_peer = tk.StringVar(value="")
         self.lobby_note = tk.StringVar(value="")
         # Big code display (relay mode: host shows their code here)
-        self._code_display = tk.Label(w, text="", bg=BG, fg=GOLD,
-                                      font=("Segoe UI", 28, "bold"), anchor="w")
         if RELAY_URL:
-            self._code_display.pack(anchor="w", padx=4)
+            _code_row = tk.Frame(w, bg=BG)
+            _code_row.pack(anchor="w", padx=4)
+            self._code_display = tk.Label(_code_row, text="", bg=BG, fg=GOLD,
+                                          font=("Segoe UI", 28, "bold"), anchor="w")
+            self._code_display.pack(side="left")
+            self._copy_btn = tk.Label(_code_row, text="⧉", bg=BG, fg=FG2,
+                                      font=("Segoe UI", 15), cursor="hand2")
+            self._copy_btn.bind("<Button-1>", self._copy_code)
+            self._copy_btn.bind("<Enter>", lambda e: self._copy_btn.configure(fg=GOLD_HI))
+            self._copy_btn.bind("<Leave>", lambda e: self._copy_btn.configure(fg=FG2))
+        else:
+            self._code_display = tk.Label(w, text="", bg=BG, fg=GOLD,
+                                          font=("Segoe UI", 28, "bold"), anchor="w")
         ttk.Label(w, textvariable=self.lobby_me,   style="Muted.TLabel").pack(anchor="w", padx=4, pady=(4, 0))
         ttk.Label(w, textvariable=self.lobby_peer, style="Muted.TLabel").pack(anchor="w", padx=4)
         self.lobby_note_label = tk.Label(w, textvariable=self.lobby_note,
@@ -1014,7 +1024,7 @@ class Launcher:
                 "run": self.run.get()}
 
     def open_lobby(self):
-        if getattr(self, "lobby", None) or self.proc:
+        if getattr(self, "lobby", None) or self.proc or getattr(self, "_lobby_connecting", False):
             return
         sys.path.insert(0, HERE)
         self.save_settings()
@@ -1026,24 +1036,41 @@ class Launcher:
                 self.set_lobby_note("Enter the 4-letter code your friend shared", S_ERR)
                 return
             self.set_lobby_note("Connecting — discovering your public address...", S_WARN)
-            self.lobby = P2PLobby(self.role.get(), code, self._me())
+            self.lobby_btn.kh_configure(disabled=True)
+            self._lobby_connecting = True
+            role = self.role.get()
+            me = self._me()
+            def _on_code(c):
+                def _show():
+                    self._code_display.configure(text=c)
+                    self._copy_btn.pack(side="left", padx=(8, 0), pady=(6, 0))
+                    self.set_lobby_note("Share this code with your friend, then both press Ready.", S_WARN)
+                self.root.after(0, _show)
+            def _connect():
+                lob = P2PLobby(role, code, me, on_code=_on_code if not joining else None)
+                self.root.after(0, lambda: self._on_lobby_connected(lob))
+            threading.Thread(target=_connect, daemon=True).start()
         else:
             from lobby import Lobby
             if self.role.get() == "join" and not re.match(r"^[\w.\-:]+$", self.address.get().strip()):
                 self.set_lobby_note("Type your friend's address first (for example 192.168.1.20)", S_ERR)
                 return
-            self.lobby = Lobby(self.role.get(), self.address.get().strip(), self._me())
-        if self.lobby.error:
-            self.set_lobby_note(self.lobby.error, S_ERR)
-            self.lobby = None
+            lob = Lobby(self.role.get(), self.address.get().strip(), self._me())
+            self._on_lobby_connected(lob)
+
+    def _on_lobby_connected(self, lob):
+        self._lobby_connecting = False
+        if lob.error:
+            self.set_lobby_note(lob.error, S_ERR)
+            self.lobby_btn.kh_configure(disabled=False)
             return
+        self.lobby = lob
         self.go_at = None
         self.lobby_btn.kh_configure(disabled=True)
         self.ready_btn.kh_configure(disabled=False, text="Ready")
         self.leave_btn.kh_configure(disabled=False)
         if RELAY_URL and self.role.get() == "host":
-            self._code_display.configure(text=self.lobby.code or "")
-            self.set_lobby_note("Share this code with your friend, then both press Ready.", S_WARN)
+            pass  # code + note already set by on_code callback
         elif RELAY_URL:
             self.set_lobby_note("Connected — waiting for host to open the lobby...", S_WARN)
         else:
@@ -1072,11 +1099,21 @@ class Launcher:
         self.lobby_peer.set("")
         if RELAY_URL:
             self._code_display.configure(text="")
+            self._copy_btn.pack_forget()
         self.set_lobby_note("Left the lobby.")
 
     def set_lobby_note(self, text, color=S_INFO):
         self.lobby_note.set(text)
         self.lobby_note_label.configure(fg=color)
+
+    def _copy_code(self, event=None):
+        code = self._code_display.cget("text")
+        if not code:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(code)
+        self._copy_btn.configure(text="✓", fg=S_OK)
+        self.root.after(1200, lambda: self._copy_btn.configure(text="⧉", fg=FG2))
 
     def _lobby_tick(self):
         """Show both players, and start once the countdown has run out (the host's lobby lets the port go a moment

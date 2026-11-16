@@ -164,7 +164,7 @@ class P2PLobby:
 
     _PUNCH_MSG = b"KH2PUNCH"
 
-    def __init__(self, role: str, code: str, me: dict, signal_url: str = SIGNAL_URL):
+    def __init__(self, role: str, code: str, me: dict, signal_url: str = SIGNAL_URL, on_code=None):
         self.role    = role
         self.me      = dict(me, version=version(), ready=False)
         self.peer_state, self.peer_seen = None, 0.0
@@ -216,8 +216,10 @@ class P2PLobby:
                     self.error = f"server: {r['error']}"
                     sig.close(); udp.close(); return
                 self.code = r.get("code", "")
+                if on_code:
+                    on_code(self.code)
                 # wait for joiner (server sends peer ep once they connect)
-                r = self._jrecv(sig, timeout=ROOM_TTL if "ROOM_TTL" in dir() else 600)
+                r = self._jrecv(sig, timeout=600)
                 if "error" in r or "peer" not in r:
                     self.error = "no one joined the lobby"
                     sig.close(); udp.close(); return
