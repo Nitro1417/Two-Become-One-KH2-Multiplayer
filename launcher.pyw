@@ -22,7 +22,7 @@ STOP_FLAG = os.path.join(HERE, "stop.flag")
 GAME_EXE = "KINGDOM HEARTS II FINAL MIX.exe"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: main.py runs without a console of its own
 DEFAULTS = {"role": "host", "play_as": "sora", "address": "", "share": True, "adopt": True, "enemy_sync": True,
-            "travel_together": False, "hud": True, "name": "", "run": "new"}
+            "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True}
 GO_GRACE = 1.5   # seconds the host's lobby keeps sending after the countdown, before main.py may take the port
 
 # KH2 color palette
@@ -195,7 +195,7 @@ class Launcher:
         self._sync_role()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(200, self.tick)
-        if GITHUB_REPO:
+        if GITHUB_REPO and self.settings.get("check_updates", True):
             threading.Thread(target=self._check_update, daemon=True).start()
 
     # --- style -------------------------------------------------------------------------------------------
@@ -288,6 +288,7 @@ class Launcher:
         self.enemy_sync = tk.BooleanVar(value=self.settings["enemy_sync"])
         self.together = tk.BooleanVar(value=self.settings["travel_together"])
         self.hud = tk.BooleanVar(value=self.settings["hud"])
+        self.check_updates = tk.BooleanVar(value=self.settings.get("check_updates", True))
         ttk.Checkbutton(opts, text="Share progress (story, chests, munny, items)", variable=self.share,
                         command=self._sync_role).pack(anchor="w", padx=10, pady=(4, 2))
         self.adopt_box = ttk.Checkbutton(opts, text="Start from the host's progress (replaces mine in memory)",
@@ -298,7 +299,9 @@ class Launcher:
         ttk.Checkbutton(opts, text="Always travel together (instead of F6 to meet up)",
                         variable=self.together).pack(anchor="w", padx=10, pady=2)
         ttk.Checkbutton(opts, text="Show the other player's HP gauge on my HUD",
-                        variable=self.hud).pack(anchor="w", padx=10, pady=(2, 8))
+                        variable=self.hud).pack(anchor="w", padx=10, pady=2)
+        ttk.Checkbutton(opts, text="Check for updates on startup",
+                        variable=self.check_updates).pack(anchor="w", padx=10, pady=(2, 8))
 
         # The lobby: see each other, pick the run, Ready, and start together after a countdown (lobby.py)
         lob = ttk.LabelFrame(self.root, text="  Lobby â€” start together  ")
@@ -804,7 +807,8 @@ class Launcher:
                              share=self.share.get(),
                              adopt=self.adopt.get(), enemy_sync=self.enemy_sync.get(),
                              travel_together=self.together.get(), hud=self.hud.get(),
-                             name=self.name.get().strip(), run=self.run.get())
+                             name=self.name.get().strip(), run=self.run.get(),
+                             check_updates=self.check_updates.get())
         try:
             json.dump(self.settings, open(SETTINGS, "w"), indent=1)
         except OSError:
@@ -832,5 +836,6 @@ if __name__ == "__main__":
     root = tk.Tk()
     Launcher(root)
     root.mainloop()
+
 
 
