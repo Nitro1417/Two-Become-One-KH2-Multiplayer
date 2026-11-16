@@ -199,6 +199,16 @@ class Launcher:
                 root.iconphoto(True, img)
         except Exception:
             pass
+        self._bg_tile = None
+        self._bg_photo = None
+        self._hdr_photo = None
+        try:
+            from PIL import Image
+            _bg_path = os.path.join(HERE, "bg.png")
+            if os.path.exists(_bg_path):
+                self._bg_tile = Image.open(_bg_path).convert("RGB")
+        except Exception:
+            pass
         self._setup_style()
         self._build()
         self._sync_role()
@@ -246,11 +256,51 @@ class Launcher:
         s.configure("TScrollbar", background=SURFACE, troughcolor=BG, arrowcolor=FG2, bordercolor=BORDER)
         s.map("TScrollbar", background=[("active", BORDER)])
 
+    # --- background image -------------------------------------------------------------------------------
+    def _make_tiled_photo(self, w, h):
+        from PIL import Image, ImageTk
+        tw, th = self._bg_tile.size
+        out = Image.new("RGB", (w, h))
+        for y in range(0, h, th):
+            for x in range(0, w, tw):
+                out.paste(self._bg_tile, (x, y))
+        return ImageTk.PhotoImage(out)
+
+    def _on_bg_resize(self, event):
+        if event.widget is not self.root or not self._bg_tile:
+            return
+        w, h = event.width, event.height
+        if w < 2 or h < 2:
+            return
+        self._bg_photo = self._make_tiled_photo(w, h)
+        self._bg_canvas.delete("all")
+        self._bg_canvas.create_image(0, 0, image=self._bg_photo, anchor="nw")
+
+    def _on_hdr_resize(self, event):
+        if not self._bg_tile:
+            return
+        w, h = event.width, event.height
+        if w < 2 or h < 2:
+            return
+        self._hdr_photo = self._make_tiled_photo(w, h)
+        self._hdr.delete("hdr_bg")
+        self._hdr.create_image(0, 0, image=self._hdr_photo, anchor="nw", tags="hdr_bg")
+        self._hdr.tag_lower("hdr_bg")
+
     # --- window -----------------------------------------------------------------------------------------
     def _build(self):
+        # Tiled background canvas (placed behind all packed content)
+        if self._bg_tile:
+            self._bg_canvas = tk.Canvas(self.root, highlightthickness=0, bd=0)
+            self._bg_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+            self.root.bind("<Configure>", self._on_bg_resize)
+
         # Header
         hdr = tk.Canvas(self.root, height=72, bg=BG, highlightthickness=0)
         hdr.pack(fill="x")
+        if self._bg_tile:
+            self._hdr = hdr
+            hdr.bind("<Configure>", self._on_hdr_resize)
         hdr.create_line(0, 71, 2000, 71, fill=BORDER)
         hdr.create_text(16, 24, text="\u265b  KH2 Co-op", font=("Segoe UI", 16, "bold"), fill=GOLD, anchor="w")
         hdr.create_text(16, 50, text="Both players: start the game first and load a save.",
