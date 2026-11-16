@@ -190,6 +190,15 @@ class Launcher:
         root.title("KH2 Co-op")
         root.configure(bg=BG)
         root.minsize(460, 540)
+        try:
+            icon_path = os.path.join(HERE, "icon.ico")
+            if os.path.exists(icon_path):
+                root.iconbitmap(icon_path)
+            else:
+                img = tk.PhotoImage(file=os.path.join(HERE, "icon.png"))
+                root.iconphoto(True, img)
+        except Exception:
+            pass
         self._setup_style()
         self._build()
         self._sync_role()

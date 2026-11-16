@@ -1,5 +1,7 @@
 # Two Become One — KH2 Multiplayer
 
+![Two Become One](banner.png)
+
 Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player runs as Sora, the other as Roxas, playing through the same game world together in real time.
 
 ---
