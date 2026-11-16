@@ -1,11 +1,23 @@
 """UDP link between the two players. Host listens; joiner connects to host's IP.
 
 Optional bad-network simulation on the receiving side (lag, jitter, loss) for testing alone.
+
+Security:
+- Session token: host generates a random 4-byte token at startup; it is sent in the HELLO reply
+  and both sides XOR it into the magic bytes of every packet. Packets whose first 4 bytes don't
+  decode to a known magic are silently dropped — a third party scanning the port gets nothing useful.
+- Peer lock: once the HELLO handshake completes the peer address is fixed; packets from any other
+  IP are counted and dropped even if they carry a valid token.
+- Pre-connection rate limit: before a peer is established, an address sending more than 20 packets
+  per second is ignored (prevents port-scanning floods from ever touching game state).
+- Sync validation: shared-progress JSON is checked for structure and size before it is applied,
+  so a malformed packet can't corrupt save state.
 """
 from __future__ import annotations
 
 import heapq
 import json
+import os
 import random
 import socket
 import struct
@@ -15,6 +27,7 @@ import time
 PACKET = struct.Struct("<4sIIIffffI")
 MAGIC = b"KH2E"
 HELLO = b"KH2C-HELLO"
+HELLO_LEN = len(HELLO)
 # Enemy packet: magic, room (u16), count (u8), then count x (slot u8, generation u8, hp u32, max hp u32)
 ENEMY_MAGIC = b"KH2H"
 ENEMY_HEAD = struct.Struct("<4sHB")
@@ -38,6 +51,11 @@ GEAR_RX = struct.Struct("<4sHHHHH16s")  # ... and the move set file of their lat
 GEAR_FORM = struct.Struct("<4sHHHHH16sH")  # ... and, in a Drive form, its off-hand keyblade (entry id; 0 none)
 GEAR_DOWN = struct.Struct("<4sHHHHH16sHBB")  # ... and knocked out (1/0), and a revive count (main.py Revive)
 GEAR_HEAL = struct.Struct("<4sHHHHH16sHBBBHH")  # ... and their latest heal for us: count, HP, MP (revive.py)
+
+_KNOWN_MAGICS = {MAGIC, ENEMY_MAGIC, SYNC_MAGIC, PARTY_MAGIC, FOE_MAGIC, GEAR_MAGIC}
+_RATE_WINDOW = 1.0   # seconds per rate-limit bucket
+_RATE_MAX    = 20    # max packets per window from an unknown source
+_SYNC_MAX    = 65536 # max bytes for a sync JSON payload
 
 
 def now_ms() -> int:
@@ -63,22 +81,33 @@ class Link:
         self.heal = None     # their latest heal for us: (count, HP, MP)
         self.party = None    # their Donald and Goofy: (room, [PARTY_ENTRY], when)
         self.foes = None     # (room, [(slot, entry, x, y, z, yaw, anim)], time received): the host's enemies
+        # Security state
+        self._token: bytes | None = os.urandom(4) if host_ip is None else None
+        self._blocked = 0    # packets dropped due to wrong token or non-peer source
+        self._rate: dict = {}  # addr -> [count, window_start] for pre-connection rate limiting
         if host_ip is None:
             self.sock.bind(("0.0.0.0", port))
         else:
             self.peer = (host_ip, port)
             self.sock.sendto(HELLO, self.peer)
 
+    def _xm(self, magic: bytes) -> bytes:
+        """XOR a 4-byte magic with the session token (identity if token not yet known)."""
+        if self._token:
+            return bytes(a ^ b for a, b in zip(magic, self._token))
+        return magic
+
     def send_state(self, room: int, pos, rot: float, anim: int) -> None:
         if self.peer is None:
             return
         self.seq += 1
-        self.sock.sendto(PACKET.pack(MAGIC, self.seq, now_ms(), room, *pos, rot, anim & 0xFFFFFFFF), self.peer)
+        self.sock.sendto(PACKET.pack(self._xm(MAGIC), self.seq, now_ms(), room, *pos, rot, anim & 0xFFFFFFFF),
+                         self.peer)
 
     def send_enemies(self, room: int, entries) -> None:
         if self.peer is None:
             return
-        data = ENEMY_HEAD.pack(ENEMY_MAGIC, room & 0xFFFF, len(entries))
+        data = ENEMY_HEAD.pack(self._xm(ENEMY_MAGIC), room & 0xFFFF, len(entries))
         data += b"".join(ENEMY_ENTRY.pack(n, g, hp, mx) for n, g, hp, mx in entries)
         self.sock.sendto(data, self.peer)
 
@@ -86,50 +115,83 @@ class Link:
                   react: str = "", form_key: int = 0, downed: bool = False, revives: int = 0,
                   heal=(0, 0, 0)) -> None:
         if self.peer is not None:
-            self.sock.sendto(GEAR_HEAL.pack(GEAR_MAGIC, keyblade & 0xFFFF, hp & 0xFFFF, max_hp & 0xFFFF,
+            self.sock.sendto(GEAR_HEAL.pack(self._xm(GEAR_MAGIC), keyblade & 0xFFFF, hp & 0xFFFF, max_hp & 0xFFFF,
                                             mp & 0xFFFF, max_mp & 0xFFFF, react.encode("latin-1")[:16],
                                             form_key & 0xFFFF, 1 if downed else 0, revives & 0xFF,
                                             heal[0] & 0xFF, heal[1] & 0xFFFF, heal[2] & 0xFFFF), self.peer)
 
     def send_foes(self, room: int, entries) -> None:
         if self.peer is not None:
-            data = FOE_HEAD.pack(FOE_MAGIC, room & 0xFFFFFFFF, len(entries))
+            data = FOE_HEAD.pack(self._xm(FOE_MAGIC), room & 0xFFFFFFFF, len(entries))
             self.sock.sendto(data + b"".join(FOE_ENTRY.pack(*e) for e in entries), self.peer)
 
     def send_party(self, room: int, entries) -> None:
         if self.peer is not None:
-            data = PARTY_HEAD.pack(PARTY_MAGIC, room & 0xFFFFFFFF, len(entries))
+            data = PARTY_HEAD.pack(self._xm(PARTY_MAGIC), room & 0xFFFFFFFF, len(entries))
             self.sock.sendto(data + b"".join(PARTY_ENTRY.pack(*e) for e in entries), self.peer)
 
     def send_sync(self, payload: bytes) -> None:
         if self.peer is not None:
-            self.sock.sendto(SYNC_MAGIC + payload, self.peer)
+            self.sock.sendto(self._xm(SYNC_MAGIC) + payload, self.peer)
 
     def _recv_raw(self):
+        t = time.monotonic()
         while True:
             try:
                 data, addr = self.sock.recvfrom(4096)
             except (BlockingIOError, ConnectionResetError):
                 return
+
+            # --- HELLO handshake (no token required) ---
             if data == HELLO:
+                if self.peer is not None and addr != self.peer:
+                    self._blocked += 1
+                    continue
                 if self.peer != addr:
                     print(f"Player 2 connected from {addr[0]}")
                 self.peer = addr
+                # Host sends its token back so the joiner can authenticate future packets
+                if self._token:
+                    self.sock.sendto(HELLO + self._token, addr)
                 continue
-            if data[:4] == SYNC_MAGIC:
-                if self.peer is None:
-                    self.peer = addr
-                yield data
+
+            # Joiner learns the session token from the host's HELLO reply
+            if data[:HELLO_LEN] == HELLO and len(data) == HELLO_LEN + 4:
+                if self._token is None:
+                    self._token = data[HELLO_LEN:]
+                    if self.peer is None:
+                        self.peer = addr
+                        print(f"Connected to host at {addr[0]}")
                 continue
-            if (data[:4] == ENEMY_MAGIC and len(data) >= ENEMY_HEAD.size or data[:4] == GEAR_MAGIC
-                    or data[:4] == FOE_MAGIC and len(data) >= FOE_HEAD.size
-                    or data[:4] == PARTY_MAGIC and len(data) >= PARTY_HEAD.size):
-                if self.peer is None:
-                    self.peer = addr
-                yield data
+
+            # --- Peer lock: reject everything from non-peer addresses once connected ---
+            if self.peer is not None and addr != self.peer:
+                self._blocked += 1
                 continue
-            if len(data) != PACKET.size or data[:4] != MAGIC:
-                continue  # wrong game or an older version of this program
+
+            # --- Pre-connection rate limit ---
+            if self.peer is None:
+                bucket = self._rate.get(addr)
+                if bucket is None:
+                    self._rate[addr] = [1, t]
+                else:
+                    if t - bucket[1] > _RATE_WINDOW:
+                        bucket[0], bucket[1] = 1, t
+                    else:
+                        bucket[0] += 1
+                        if bucket[0] > _RATE_MAX:
+                            continue
+
+            # --- Token validation: decode magic and check it's a known type ---
+            if self._token is None:
+                continue  # joiner hasn't received the token yet; discard data packets
+            decoded_magic = bytes(a ^ b for a, b in zip(data[:4], self._token))
+            if decoded_magic not in _KNOWN_MAGICS:
+                self._blocked += 1
+                continue
+            # Reconstruct packet with the real magic for downstream processing
+            data = decoded_magic + data[4:]
+
             if self.peer is None:
                 self.peer = addr
             yield data
@@ -148,8 +210,11 @@ class Link:
             _, _, data = heapq.heappop(self.delayed)
             if data[:4] == SYNC_MAGIC:
                 try:
-                    self.sync_in.append(json.loads(data[4:]))
-                except ValueError:
+                    if len(data) - 4 <= _SYNC_MAX:
+                        payload = json.loads(data[4:])
+                        if isinstance(payload, dict):  # reject arrays, strings, etc.
+                            self.sync_in.append(payload)
+                except (ValueError, UnicodeDecodeError):
                     pass
                 continue
             if data[:4] == GEAR_MAGIC and len(data) >= GEAR.size:
@@ -190,6 +255,7 @@ class Link:
                            for i in range(count) if ENEMY_HEAD.size + (i + 1) * ENEMY_ENTRY.size <= len(data)]
                 self.enemies = (room, entries)  # newest enemy list from the other player
                 continue
-            _, seq, ms, room, x, y, z, rot, anim = PACKET.unpack(data)
-            out.append((seq, ms, room, (x, y, z), rot, anim))
+            if len(data) == PACKET.size:
+                _, seq, ms, room, x, y, z, rot, anim = PACKET.unpack(data)
+                out.append((seq, ms, room, (x, y, z), rot, anim))
         return out
