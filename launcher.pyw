@@ -43,7 +43,7 @@ S_ERR   = "#c03020"
 # Auto-update: set to your GitHub username/repo (e.g. "user/kh2coop") to enable, or leave "" to disable.
 # The launcher checks for a new release on startup and offers a one-click download + install.
 # Releases should be a .zip with the kh2coop files at the root (same layout as the kh2coop folder here).
-GITHUB_REPO = "Nitro1417/kh2coop"
+GITHUB_REPO = "Nitro1417/Two-Become-One-KH2-Multiplayer"
 
 
 def python_exe():
@@ -832,4 +832,5 @@ if __name__ == "__main__":
     root = tk.Tk()
     Launcher(root)
     root.mainloop()
+
 
