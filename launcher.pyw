@@ -1013,10 +1013,46 @@ class Launcher:
                             shutil.copyfileobj(src, dst)
             os.remove(tmp)
             open(os.path.join(HERE, "version.txt"), "w", encoding="utf-8").write(tag)
-            self.root.after(0, lambda: self._update_lbl.configure(
-                text=f"  \u2713 Updated to {tag} \u2014 restart the launcher to use the new version"))
+            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Rebuilding OpenKH mod files..."))
+            note = self._post_install_rebuild()
+            done = f"  \u2713 Updated to {tag} \u2014 {note}" if note else f"  \u2713 Updated to {tag} \u2014 restart the launcher"
+            self.root.after(0, lambda t=done: self._update_lbl.configure(text=t))
         except Exception as e:
             self.root.after(0, lambda: self._update_lbl.configure(text=f"  Update failed: {e}"))
+
+    def _post_install_rebuild(self):
+        """Rebuild both kh2coop OpenKH mod variants then trigger a silent Mods Manager build.
+        Returns None on full success, or a short string to show in the update banner."""
+        py = python_exe()
+        # Rebuild both Sora and Roxas variants so either character works after update
+        for extra in ([], ["--sora"]):
+            try:
+                r = subprocess.run([py, os.path.join(HERE, "make_v2_mod.py")] + extra,
+                                   cwd=HERE, capture_output=True, text=True,
+                                   creationflags=NO_WINDOW, timeout=60)
+                if r.returncode != 0:
+                    return "press Build in the Mods Manager, then restart"
+            except Exception:
+                return "press Build in the Mods Manager, then restart"
+        # Try a silent OpenKH Mods Manager build
+        game_dir = find_game_dir(self.settings.get("game_dir", ""))
+        if not game_dir:
+            return "press Build in the Mods Manager, then restart"
+        _, _, openkh = check_setup(game_dir, self.settings.get("play_as", "sora"))
+        if not openkh:
+            return "press Build in the Mods Manager, then restart"
+        mm_exe = os.path.join(openkh, "OpenKh.Tools.ModsManager.exe")
+        if not os.path.exists(mm_exe):
+            return "press Build in the Mods Manager, then restart"
+        try:
+            r = subprocess.run([mm_exe, "mods", "build"], cwd=openkh,
+                               capture_output=True, text=True,
+                               creationflags=NO_WINDOW, timeout=180)
+            if r.returncode == 0:
+                return "restart the launcher to use the new version"
+            return "mod files rebuilt \u2014 press Build in the Mods Manager, then restart"
+        except Exception:
+            return "mod files rebuilt \u2014 press Build in the Mods Manager, then restart"
 
     # --- the lobby ----------------------------------------------------------------------------------------
     def _me(self):
