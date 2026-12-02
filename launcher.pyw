@@ -24,7 +24,8 @@ STOP_FLAG = os.path.join(HERE, "stop.flag")
 GAME_EXE = "KINGDOM HEARTS II FINAL MIX.exe"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: main.py runs without a console of its own
 DEFAULTS = {"role": "host", "play_as": "sora", "address": "", "share": True, "adopt": True, "enemy_sync": True,
-            "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True}
+            "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True,
+            "local_mode": False}
 GO_GRACE = 1.5   # seconds the host's lobby keeps sending after the countdown, before main.py may take the port
 
 # Set to "yourhost:7420" after deploying relay_server.py for lobby-code mode (no port forwarding).
@@ -684,9 +685,10 @@ class Launcher:
         return c
 
     def _build_play(self, p):
-        self.play_as = tk.StringVar(value=self.settings["play_as"])
-        self.role    = tk.StringVar(value=self.settings["role"])
-        self.address = tk.StringVar(value=self.settings["address"])
+        self.play_as    = tk.StringVar(value=self.settings["play_as"])
+        self.role       = tk.StringVar(value=self.settings["role"])
+        self.address    = tk.StringVar(value=self.settings["address"])
+        self.local_mode = tk.BooleanVar(value=self.settings.get("local_mode", False))
 
         # Fixed-width content block — does not stretch to fill the window
         w = tk.Frame(p, bg=BG)
@@ -731,6 +733,9 @@ class Launcher:
                         self.role, cn_peers, self._sync_role)
         self._kh_toggle(cn_r, "Join a friend", "join",
                         self.role, cn_peers, self._sync_role)
+        self._local_check = self._kh_check(
+            w, "Same PC  (two launcher windows on this computer — no internet needed)",
+            self.local_mode, self._sync_role)
 
         self._addr_row = tk.Frame(w, bg=BG)
         self._addr_row.pack(anchor="w", pady=(5, 0))
@@ -917,8 +922,12 @@ class Launcher:
 
     def _sync_role(self):
         joining = self.role.get() == "join"
-        if RELAY_URL:
-            # Relay mode: code entry only shown for joiner; host gets code from relay
+        local   = getattr(self, "local_mode", tk.BooleanVar()).get()
+        if local:
+            # Local mode: no code or address needed — always loopback
+            self._addr_row.pack_forget()
+        elif RELAY_URL:
+            # P2P mode: code entry only shown for joiner
             if joining:
                 self._addr_row.pack(anchor="w", pady=(5, 0))
             else:
@@ -1064,6 +1073,14 @@ class Launcher:
             return
         sys.path.insert(0, HERE)
         self.save_settings()
+        local = self.local_mode.get()
+        if local:
+            from lobby import Lobby
+            joining = self.role.get() == "join"
+            address = "127.0.0.1" if joining else ""
+            lob = Lobby(self.role.get(), address, self._me())
+            self._on_lobby_connected(lob)
+            return
         if RELAY_URL:
             from lobby import P2PLobby
             joining = self.role.get() == "join"
@@ -1201,9 +1218,12 @@ class Launcher:
     def command(self):
         cmd = [python_exe(), "-u", os.path.join(HERE, "main.py"), self.role.get()]
         if self.role.get() == "join":
-            # In P2P mode use the STUN-discovered host IP; fall back to typed address
-            p2p_ip = getattr(getattr(self, "lobby", None), "peer_public_ip", None)
-            cmd.append(p2p_ip or (self._code_var.get().strip() if RELAY_URL else self.address.get().strip()))
+            if self.local_mode.get():
+                cmd.append("127.0.0.1")
+            else:
+                # In P2P mode use the STUN-discovered host IP; fall back to typed address
+                p2p_ip = getattr(getattr(self, "lobby", None), "peer_public_ip", None)
+                cmd.append(p2p_ip or (self._code_var.get().strip() if RELAY_URL else self.address.get().strip()))
         cmd.append("--v2")
         cmd += ["--play-as", self.play_as.get()]
         if not self.share.get():
@@ -1235,7 +1255,9 @@ class Launcher:
             self.set_status(problems[0], S_ERR)
             return
         self.save_settings()
-        if not game_running():
+        local = getattr(self, "local_mode", tk.BooleanVar()).get()
+        if not game_running() or local:
+            # In local mode always launch another instance even if one is already running
             try:
                 subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
             except OSError as e:
@@ -1446,7 +1468,8 @@ class Launcher:
                              adopt=self.adopt.get(), enemy_sync=self.enemy_sync.get(),
                              travel_together=self.together.get(), hud=self.hud.get(),
                              name=self.name.get().strip(), run=self.run.get(),
-                             check_updates=self.check_updates.get())
+                             check_updates=self.check_updates.get(),
+                             local_mode=self.local_mode.get())
         try:
             json.dump(self.settings, open(SETTINGS, "w"), indent=1)
         except OSError:

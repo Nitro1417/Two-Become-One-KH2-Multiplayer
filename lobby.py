@@ -238,6 +238,9 @@ class P2PLobby:
         peer_ep_str = r.get("peer", "")
         peer_ip, peer_port_s = peer_ep_str.rsplit(":", 1)
         peer_port = int(peer_port_s)
+        # Same public IP = same machine or hairpin NAT; loopback always works
+        if peer_ip == my_ip:
+            peer_ip = "127.0.0.1"
         self._peer_ep       = (peer_ip, peer_port)
         self.peer_public_ip = peer_ip
 
