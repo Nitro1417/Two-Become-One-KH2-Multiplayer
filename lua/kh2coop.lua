@@ -55,22 +55,24 @@ local function refreshMailbox()
         status("no mailbox file yet")
         return
     end
-    local line = f:read("l")
-    f:close()
-    local addr, stamp = (line or ""):match("^(%d+)%s+(%d+)")
-    addr, stamp = tonumber(addr), tonumber(stamp)
-    if addr and stamp and stamp >= startTime - 5 and stamp >= os.time() - 10 then
-        if ReadIntA(addr) == MAGIC then
-            mailbox = addr
-            status("connected to main.py")
-            return
+    local now = os.time()
+    -- Try every entry; pick the first whose magic is valid in this process
+    -- (local co-op: multiple processes write their own addresses to the same file)
+    for line in f:lines() do
+        local addr, stamp = line:match("^(%d+)%s+(%d+)")
+        addr, stamp = tonumber(addr), tonumber(stamp)
+        if addr and stamp and stamp >= startTime - 5 and stamp >= now - 10 then
+            if ReadIntA(addr) == MAGIC then
+                mailbox = addr
+                f:close()
+                status("connected to main.py")
+                return
+            end
         end
-        status("mailbox file found but magic didn't match")
-    else
-        status(string.format("mailbox file is stale or from before this game session (line=%q stamp=%s now=%d start=%d)",
-            tostring(line), tostring(stamp), os.time(), startTime))
     end
+    f:close()
     mailbox = nil
+    status("no valid mailbox in file")
 end
 
 -- Room sync: when we're in a different room from the other player, any door we go through takes us to

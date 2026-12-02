@@ -44,9 +44,24 @@ class Mailbox:
         self.heartbeat()
 
     def heartbeat(self):
+        """Write this mailbox's entry, preserving other processes' fresh entries (local co-op)."""
+        now = int(time.time())
+        entries = {}
+        try:
+            with open(MAILBOX_FILE) as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) == 2:
+                        a, s = parts[0], int(parts[1])
+                        if now - s < 15:        # keep entries that are still fresh
+                            entries[a] = s
+        except OSError:
+            pass
+        entries[str(self.addr)] = now           # update our own
         tmp = MAILBOX_FILE + ".tmp"
         with open(tmp, "w") as f:
-            f.write(f"{self.addr} {int(time.time())}\n")
+            for a, s in entries.items():
+                f.write(f"{a} {s}\n")
         os.replace(tmp, MAILBOX_FILE)
         self.last_beat = time.time()
 
