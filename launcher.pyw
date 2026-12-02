@@ -1235,12 +1235,111 @@ class Launcher:
             cmd += ["--travel", "together"]
         return cmd
 
+    # --- mod auto-fix + windowed config helpers ---------------------------------------------------
+
+    def _kh_config_path(self):
+        """Find config1525.dat (KH2's display settings) in the user's My Games folder."""
+        base = os.path.join(documents(), GAME_DOCS, "Steam")
+        if not os.path.isdir(base):
+            return None
+        for entry in os.listdir(base):
+            cfg = os.path.join(base, entry, "config1525.dat")
+            if os.path.exists(cfg):
+                return cfg
+        return None
+
+    def _patch_windowed_config(self, windowed=True):
+        """Set display mode in config1525.dat: windowed (0x00) or fullscreen (0x03)."""
+        cfg = self._kh_config_path()
+        if not cfg:
+            return
+        try:
+            data = bytearray(open(cfg, "rb").read())
+            if len(data) > 0x1E:
+                data[0x1E] = 0x00 if windowed else 0x03
+                open(cfg, "wb").write(data)
+        except OSError:
+            pass
+
+    def _auto_fix_mods(self, game_dir, play_as):
+        """Enable the right kh2coop mod, disable conflicting ones, build. Returns (ok, msg)."""
+        _, _, openkh = check_setup(game_dir, play_as)
+        if not openkh:
+            return False, "Couldn't find OpenKH folder"
+        mod       = MODS[play_as]
+        other     = MODS["roxas" if play_as == "sora" else "sora"]
+        to_remove = set(OLD_MODS) | {other}
+        if play_as == "sora":
+            to_remove.add(ROXAS_COMPLETE)
+        mods_txt  = os.path.join(openkh, "mods-KH2.txt")
+        try:
+            try:
+                lines = open(mods_txt, encoding="utf-8").read().splitlines()
+            except OSError:
+                lines = []
+            new_lines = [l for l in lines if l.strip() not in to_remove]
+            if mod not in new_lines:
+                new_lines.append(mod)
+            open(mods_txt, "w", encoding="utf-8").write("\n".join(new_lines) + "\n")
+        except OSError as e:
+            return False, f"Couldn't update mods list: {e}"
+        # Rebuild mod source files
+        py = python_exe()
+        make_script = os.path.join(HERE, "make_v2_mod.py")
+        if os.path.exists(make_script):
+            extra = ["--sora"] if play_as == "roxas" else []
+            r = subprocess.run([py, make_script] + extra, cwd=HERE,
+                               capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
+            if r.returncode != 0:
+                return False, (r.stderr.strip() or r.stdout.strip() or "make_v2_mod.py failed")
+        # Run silent OpenKH build
+        mm_exe = os.path.join(openkh, "OpenKh.Tools.ModsManager.exe")
+        if not os.path.exists(mm_exe):
+            return False, f"Enabled {mod} — open Mods Manager and press Build"
+        r = subprocess.run([mm_exe, "mods", "build"], cwd=openkh,
+                           capture_output=True, text=True, creationflags=NO_WINDOW, timeout=180)
+        if r.returncode != 0:
+            return False, f"Enabled {mod} — open Mods Manager and press Build"
+        return True, mod
+
+    def _auto_fix_then_launch(self, game_dir):
+        """Background thread: auto-enable mod + build, then continue launch."""
+        play_as = self.play_as.get()
+        self.root.after(0, lambda: self.set_status("Enabling the right mod and building...", S_WARN))
+        ok, msg = self._auto_fix_mods(game_dir, play_as)
+        if ok:
+            self.root.after(0, lambda: self.write(f"Auto-enabled {msg} and rebuilt successfully"))
+            self.root.after(0, lambda: self._do_launch(game_dir))
+        else:
+            self.root.after(0, lambda: (self.write(f"Auto-fix: {msg}"),
+                                        self.set_status(msg, S_ERR),
+                                        self.start_btn.configure(state="normal"),
+                                        self.stop_btn.configure(state="disabled")))
+
+    def _do_launch(self, game_dir):
+        """Actually launch the game exe and begin waiting for a save (main thread)."""
+        local = getattr(self, "local_mode", tk.BooleanVar()).get()
+        if local:
+            self._patch_windowed_config(True)
+        if not game_running() or local:
+            try:
+                subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
+            except OSError as e:
+                self.set_status(f"Couldn't start the game: {e}", S_ERR)
+                self.start_btn.configure(state="normal")
+                self.stop_btn.configure(state="disabled")
+                return
+            self.write("Starting KH2" + (" (windowed)" if local else ""))
+        self.waiting_since = time.time()
+        self.start_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        self.set_status("Waiting for you to load a save in the game...", S_WARN)
+
+    # --- start / stop ------------------------------------------------------------------------------------
+
     def start(self):
         """Check the setup, start the game if it isn't running, and start co-op once a save is loaded."""
         if self.proc or self.waiting_since:
-            return
-        if self.role.get() == "join" and not re.match(r"^[\w.\-:]+$", self.address.get().strip()):
-            self.set_status("Type your friend's address first (for example 192.168.1.20)", S_ERR)
             return
         game_dir = find_game_dir(self.settings.get("game_dir", ""))
         if not game_dir:
@@ -1249,25 +1348,24 @@ class Launcher:
         problems, notes, self.openkh = check_setup(game_dir, self.play_as.get())
         for line in notes:
             self.write(line)
+        # Auto-fix any problem that only requires Mods Manager actions or make_v2_mod
+        fixable = problems and all(
+            ("Mods Manager" in p or "make_v2_mod" in p) and "setup wizard" not in p
+            for p in problems
+        )
+        if fixable:
+            self.save_settings()
+            self.start_btn.configure(state="disabled")
+            self.stop_btn.configure(state="disabled")
+            threading.Thread(target=self._auto_fix_then_launch, args=(game_dir,), daemon=True).start()
+            return
         if problems:
             for line in problems:
                 self.write("Setup: " + line)
             self.set_status(problems[0], S_ERR)
             return
         self.save_settings()
-        local = getattr(self, "local_mode", tk.BooleanVar()).get()
-        if not game_running() or local:
-            # In local mode always launch another instance even if one is already running
-            try:
-                subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
-            except OSError as e:
-                self.set_status(f"Couldn't start the game: {e}", S_ERR)
-                return
-            self.write("Starting KH2 (with the mods from your last Mods Manager build)")
-        self.waiting_since = time.time()
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.set_status("Waiting for you to load a save in the game...", S_WARN)
+        self._do_launch(game_dir)
 
     def open_mods_manager(self):
         openkh = self.openkh
