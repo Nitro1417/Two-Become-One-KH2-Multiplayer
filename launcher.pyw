@@ -159,12 +159,12 @@ def check_setup(game_dir, play_as="sora"):
     return problems, notes, openkh
 
 
-def in_game():
+def in_game(pid=None):
     """True once a save is loaded: the party table (exe+0xABCFE8) holds Sora."""
     try:
         sys.path.insert(0, HERE)
         from memory import GameMemory
-        m = GameMemory(GAME_EXE)
+        m = GameMemory(GAME_EXE, pid=pid)
         import struct
         return bool(struct.unpack("<Q", m.read(m.base + 0xABCFE8, 8))[0])
     except Exception:
@@ -1236,6 +1236,9 @@ class Launcher:
         cmd += ["--enemy-sync", "auto" if self.enemy_sync.get() else "off"]
         if self.together.get():
             cmd += ["--travel", "together"]
+        pid = getattr(self, "_game_pid", None)
+        if pid:
+            cmd += ["--pid", str(pid)]
         return cmd
 
     # --- mod auto-fix + windowed config helpers ---------------------------------------------------
@@ -1331,7 +1334,8 @@ class Launcher:
             self._patch_windowed_config(True)
         if not game_running() or local:
             try:
-                subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
+                gp = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
+                self._game_pid = gp.pid
             except OSError as e:
                 self.set_status(f"Couldn't start the game: {e}", S_ERR)
                 self.start_btn.configure(state="normal")
@@ -1516,7 +1520,7 @@ class Launcher:
             self.on_line(line)
         if self.waiting_since and not self.proc and time.time() - getattr(self, "_last_check", 0) > 1:
             self._last_check = time.time()
-            if in_game():
+            if in_game(getattr(self, "_game_pid", None)):
                 self.write("Save loaded: starting co-op")
                 self.launch_main()
             elif not game_running() and time.time() - self.waiting_since > 60:

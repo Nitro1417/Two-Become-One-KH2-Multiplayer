@@ -70,8 +70,9 @@ def _module_base(pid: int, name: str):
 
 
 class GameMemory:
-    def __init__(self, process_name: str):
-        pid = _find_pid(process_name)
+    def __init__(self, process_name: str, pid: int = None):
+        if pid is None:
+            pid = _find_pid(process_name)
         if pid is None:
             raise RuntimeError(f"{process_name} is not running. Start KH2 first.")
         self.handle = k32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)

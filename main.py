@@ -105,14 +105,14 @@ class KH2Game:
     """You drive Sora; the other player is shown in the partner (Donald) slot, or with v2 by our own spawned Roxas
     (make_v2_mod.py: every room places him; Donald and Goofy stay in the party)."""
 
-    def __init__(self, cfg: dict, apply: bool = True, v2: bool = False, roxas_keyblade: int = 0):
+    def __init__(self, cfg: dict, apply: bool = True, v2: bool = False, roxas_keyblade: int = 0, pid: int = None):
         from memory import GameMemory
 
         a = cfg["addresses"]
         missing = [k for k in ("sora_pos", "partner_pos", "room_id") if a[k]["base"] is None]
         if missing:
             raise SystemExit(f"Addresses not found yet in config.json: {', '.join(missing)}. Use --mock to test networking.")
-        self.mem = GameMemory(cfg["process_name"])
+        self.mem = GameMemory(cfg["process_name"], pid=pid)
         self.a = a
         # Prefer handing state to lua/kh2coop.lua, which applies it in step with the game's frames.
         self.mailbox = None
@@ -874,6 +874,7 @@ def main():
                     help="v2: Roxas's keyblade, as a weapon object entry id (103 = Kingdom Key; default: the one "
                          "the other player has equipped)")
     ap.add_argument("--loss", type=float, default=0, help="simulate losing this fraction of updates (0-1)")
+    ap.add_argument("--pid", type=int, default=None, help="attach to this KH2 PID (local co-op: two instances)")
     args = ap.parse_args()
     if args.role == "join" and not args.host_ip:
         ap.error("join needs the host's IP address")
@@ -895,7 +896,7 @@ def main():
     else:
         import anim_hook
         anim_hook.PARTNER = "sora" if args.play_as == "roxas" else "roxas"  # (his voice lines: VOICE_CYCLES)
-        game = KH2Game(cfg, apply=not args.send_only, v2=args.v2, roxas_keyblade=args.roxas_keyblade)
+        game = KH2Game(cfg, apply=not args.send_only, v2=args.v2, roxas_keyblade=args.roxas_keyblade, pid=args.pid)
     link = Link(port, args.host_ip if args.role == "join" else None, args.lag, args.jitter, args.loss)
     what = "ghost from " + args.replay if args.replay else "mock game" if args.mock else "KH2"
     print(f"{'Hosting on port' if args.role == 'host' else 'Joining ' + args.host_ip + ':'} {port} ({what})")
