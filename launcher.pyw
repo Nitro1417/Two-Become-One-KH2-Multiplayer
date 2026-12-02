@@ -1052,6 +1052,10 @@ class Launcher:
         mm_exe = os.path.join(openkh, "OpenKh.Tools.ModsManager.exe")
         if not os.path.exists(mm_exe):
             return "press Build in the Mods Manager, then restart"
+        chk = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenKh.Tools.ModsManager.exe"],
+                             capture_output=True, text=True, creationflags=NO_WINDOW)
+        if "OpenKh.Tools.ModsManager.exe" in chk.stdout:
+            return "close Mods Manager, press Build, then restart the launcher"
         try:
             r = subprocess.run([mm_exe, "mods", "build"], cwd=openkh,
                                capture_output=True, text=True,
@@ -1292,10 +1296,14 @@ class Launcher:
                                capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
             if r.returncode != 0:
                 return False, (r.stderr.strip() or r.stdout.strip() or "make_v2_mod.py failed")
-        # Run silent OpenKH build
+        # Run silent OpenKH build — skip if Mods Manager is already open (file lock conflict)
         mm_exe = os.path.join(openkh, "OpenKh.Tools.ModsManager.exe")
         if not os.path.exists(mm_exe):
             return False, f"Enabled {mod} — open Mods Manager and press Build"
+        chk = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenKh.Tools.ModsManager.exe"],
+                             capture_output=True, text=True, creationflags=NO_WINDOW)
+        if "OpenKh.Tools.ModsManager.exe" in chk.stdout:
+            return False, "Enabled the mod — close Mods Manager, press Build, then restart the launcher"
         r = subprocess.run([mm_exe, "mods", "build"], cwd=openkh,
                            capture_output=True, text=True, creationflags=NO_WINDOW, timeout=180)
         if r.returncode != 0:
