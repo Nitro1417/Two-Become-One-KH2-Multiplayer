@@ -1033,23 +1033,22 @@ class Launcher:
         """Rebuild both kh2coop OpenKH mod variants then trigger a silent Mods Manager build.
         Returns None on full success, or a short string to show in the update banner."""
         py = python_exe()
-        # Rebuild both Sora and Roxas variants so either character works after update
-        for extra in ([], ["--sora"]):
-            try:
-                r = subprocess.run([py, os.path.join(HERE, "make_v2_mod.py")] + extra,
-                                   cwd=HERE, capture_output=True, text=True,
-                                   creationflags=NO_WINDOW, timeout=60)
-                if r.returncode != 0:
-                    return "press Build in the Mods Manager, then restart"
-            except Exception:
-                return "press Build in the Mods Manager, then restart"
-        # Try a silent OpenKH Mods Manager build
         game_dir = find_game_dir(self.settings.get("game_dir", ""))
         if not game_dir:
             return "press Build in the Mods Manager, then restart"
         _, _, openkh = check_setup(game_dir, self.settings.get("play_as", "sora"))
         if not openkh:
             return "press Build in the Mods Manager, then restart"
+        # Rebuild both Sora and Roxas variants so either character works after update
+        for extra in ([], ["--sora"]):
+            try:
+                r = subprocess.run([py, os.path.join(HERE, "make_v2_mod.py"), openkh] + extra,
+                                   cwd=HERE, capture_output=True, text=True,
+                                   creationflags=NO_WINDOW, timeout=60)
+                if r.returncode != 0:
+                    return "press Build in the Mods Manager, then restart"
+            except Exception:
+                return "press Build in the Mods Manager, then restart"
         mm_exe = os.path.join(openkh, "OpenKh.Tools.ModsManager.exe")
         if not os.path.exists(mm_exe):
             return "press Build in the Mods Manager, then restart"
@@ -1288,7 +1287,7 @@ class Launcher:
         make_script = os.path.join(HERE, "make_v2_mod.py")
         if os.path.exists(make_script):
             extra = ["--sora"] if play_as == "roxas" else []
-            r = subprocess.run([py, make_script] + extra, cwd=HERE,
+            r = subprocess.run([py, make_script, openkh] + extra, cwd=HERE,
                                capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
             if r.returncode != 0:
                 return False, (r.stderr.strip() or r.stdout.strip() or "make_v2_mod.py failed")
