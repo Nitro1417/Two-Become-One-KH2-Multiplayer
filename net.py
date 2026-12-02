@@ -85,11 +85,13 @@ class Link:
         self._token: bytes | None = os.urandom(4) if host_ip is None else None
         self._blocked = 0    # packets dropped due to wrong token or non-peer source
         self._rate: dict = {}  # addr -> [count, window_start] for pre-connection rate limiting
+        self._last_hello = 0.0   # joiner: time of last HELLO send (retries until token arrives)
         if host_ip is None:
             self.sock.bind(("0.0.0.0", port))
         else:
             self.peer = (host_ip, port)
             self.sock.sendto(HELLO, self.peer)
+            self._last_hello = time.monotonic()
 
     def _xm(self, magic: bytes) -> bytes:
         """XOR a 4-byte magic with the session token (identity if token not yet known)."""
@@ -136,6 +138,10 @@ class Link:
 
     def _recv_raw(self):
         t = time.monotonic()
+        # Joiner: keep resending HELLO every second until the host replies with the token
+        if self._last_hello and self._token is None and t - self._last_hello >= 1.0:
+            self.sock.sendto(HELLO, self.peer)
+            self._last_hello = t
         while True:
             try:
                 data, addr = self.sock.recvfrom(4096)
