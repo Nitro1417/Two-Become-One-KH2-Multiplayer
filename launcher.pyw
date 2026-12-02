@@ -1239,6 +1239,8 @@ class Launcher:
         pid = getattr(self, "_game_pid", None)
         if pid:
             cmd += ["--pid", str(pid)]
+        if getattr(self, "local_mode", tk.BooleanVar()).get():
+            cmd += ["--interp", "30"]
         return cmd
 
     # --- mod auto-fix + windowed config helpers ---------------------------------------------------
