@@ -1285,7 +1285,8 @@ class Launcher:
         # Rebuild mod source files
         py = python_exe()
         make_script = os.path.join(HERE, "make_v2_mod.py")
-        if os.path.exists(make_script):
+        mod_out = os.path.join(openkh, "mods", "kh2", *mod.split("/"))
+        if not os.path.isdir(mod_out) and os.path.exists(make_script):
             extra = ["--sora"] if play_as == "roxas" else []
             r = subprocess.run([py, make_script, openkh] + extra, cwd=HERE,
                                capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
