@@ -28,6 +28,18 @@ COUNTDOWN = 3.0
 VERSION_FILES = ("main.py", "anim_hook.py", "party_sync.py", "revive.py", "form_standin.py", "net.py",
                  "make_v2_mod.py", "lua/kh2coop.lua")
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Sockets of a P2PLobby still connecting (its constructor blocks, up to 10 min waiting for a joiner), so the launcher
+# can let go of UDP 27015 before main.py binds it.
+_pending: set = set()
+
+
+def close_pending():
+    for s in list(_pending):
+        try:
+            s.close()
+        except OSError:
+            pass
+    _pending.clear()
 
 
 def version():
@@ -181,13 +193,22 @@ class P2PLobby:
         self._peer_ep        = None   # (ip, port)
         self._buf            = b""
         self.running         = False
+        self._mine           = []   # sockets registered in _pending while connecting
+        try:
+            self._setup(role, code, signal_url, on_code)
+        finally:
+            for s in self._mine:
+                _pending.discard(s)
 
+    def _setup(self, role, code, signal_url, on_code):
         # ── connect to signal server ──────────────────────────────────────
         sig_host, _, sig_port_s = signal_url.rpartition(":")
         sig_host = sig_host or signal_url
         sig_port = int(sig_port_s) if sig_port_s.isdigit() else 7420
         try:
             sig = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self._mine.append(sig)
+            _pending.add(sig)
             sig.settimeout(10)
             sig.connect((socket.gethostbyname(sig_host), sig_port))
         except OSError as exc:
@@ -198,13 +219,16 @@ class P2PLobby:
         try:
             udp_port = PORT if role == "host" else 0
             udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self._mine.append(udp)
+            _pending.add(udp)
             udp.bind(("0.0.0.0", udp_port))
             from stun import get_public_endpoint
             my_ip, my_port = get_public_endpoint(udp)
             my_ep = f"{my_ip}:{my_port}"
         except OSError as exc:
             self.error = f"STUN failed: {exc}"
-            sig.close()
+            for s in self._mine:
+                s.close()
             return
 
         # ── handshake with signal server ──────────────────────────────────

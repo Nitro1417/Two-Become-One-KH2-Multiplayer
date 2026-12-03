@@ -319,6 +319,12 @@ DMG_ANY = 0x18                 # u32: non-zero while any damage entry is pending
 CODE1, CODE2 = 0x40, 0x100
 DMG_TABLE, DMG_SLOTS = 0x400, 8  # entries: u64 character object, i32 HP change (cleared when applied), pad
 CHANGE_STAT = 0x3D2EB0         # ChangeStat(object, change, stat, flag): applies damage and runs the death check
+# The other player's spells (spells.py): their own small cave (the main one is full), reached from patch 2.
+CAST_MAGIC, RELEASE_MAGIC = 0x3A9DD0, 0x3C6150   # (character, magic command id) / ([character + 0xDA0])
+SPELL_HELD = 0xDA0             # character: the {spell, caster} handles of its latest cast, until it's released
+SPELL_REQ, SPELL_COUNT, SPELL_DELAY, SPELL_CASTS, SPELL_RELEASES = 0x00, 0x04, 0x08, 0x0C, 0x10   # u32 each
+SPELL_CODE, SPELL_CAVE_SIZE = 0x40, 0x1000
+MAGIC_TABLE, MAGIC_SLOTS, MAGIC_STEP = 0x2A23A80, 6, 0x50   # +0x48: the slot's magic data (+0x26 its command id)
 MENU_PATCHES = ((TL_SITE, TL_ORIGINAL), (TP_SITE, TP_ORIGINAL), (CHANGE_STAT, CS_ORIGINAL), (CHANGE_MP, CM_ORIGINAL),
                 (GZ_SITE, GZ_ORIGINAL), (AH_SITE, AH_ORIGINAL), (LH_SITE, LH_ORIGINAL), (BH_SITE, BH_ORIGINAL))
 
@@ -444,7 +450,45 @@ def _restore_xmm(a):
         a.raw(b"\x0F\x10" + bytes([0x44 + 8 * i, 0x24, off]))  # movups xmm0..3, [rsp+off]
 
 
-def build_anim_update_patch(cave, target, set_motion, change_stat=None):
+def build_spell_code(spell_cave, base):
+    """SPELL_CODE, called from patch 2 on the partner's AnimUpdate (rcx = his controller): with SPELL_REQ set (a
+    magic command id), start that cast on him, exe+0x3A9DD0(him, id), and count SPELL_DELAY frames; when the count
+    runs out, release the spell, exe+0x3C6150([him + 0xDA0]), as the casting animation's marker would (his move
+    set's markers are stripped, trim_mset.py). Tested on Donald: Reflect and Magnet show in full."""
+    a = Asm2(spell_cave + SPELL_CODE)
+    a.raw(SAVE + b"\x53\x56")                        # + push rbx, rsi: 9 pushes, stack 16-aligned after the call
+    a.raw(b"\x48\x83\xEC\x60")                       # sub rsp, 0x60
+    _save_xmm(a)
+    a.raw(b"\x48\x8D\x99" + struct.pack("<i", -CONTROLLER_OFFSET))  # lea rbx, [rcx - 0x158]   (him)
+    a.rip(b"\x8B\x15", spell_cave + SPELL_REQ)       # mov edx, [spell_req]
+    a.raw(b"\x85\xD2")                               # test edx, edx
+    a.j32(b"\x0F\x84", "release")
+    a.rip(b"\xC7\x05", spell_cave + SPELL_REQ, b"\x00\x00\x00\x00")  # mov dword [spell_req], 0
+    a.raw(b"\x48\x89\xD9")                           # mov rcx, rbx
+    a.raw(b"\x48\xB8" + struct.pack("<Q", base + CAST_MAGIC))  # mov rax, cast
+    a.raw(b"\xFF\xD0")                               # call rax
+    a.rip(b"\x8B\x05", spell_cave + SPELL_DELAY)     # mov eax, [spell_delay]
+    a.rip(b"\x89\x05", spell_cave + SPELL_COUNT)     # mov [spell_count], eax
+    a.rip(b"\xFF\x05", spell_cave + SPELL_CASTS)     # inc dword [spell_casts]   (for main.py's log)
+    a.j32(b"\xE9", "done")
+    a.label("release")
+    a.rip(b"\xFF\x0D", spell_cave + SPELL_COUNT)     # dec dword [spell_count]
+    a.j32(b"\x0F\x85", "done")
+    a.raw(b"\x48\x8B\x8B" + struct.pack("<I", SPELL_HELD))  # mov rcx, [rbx + 0xDA0]
+    a.raw(b"\x48\x85\xC9")                           # test rcx, rcx
+    a.j32(b"\x0F\x84", "done")
+    a.raw(b"\x48\xB8" + struct.pack("<Q", base + RELEASE_MAGIC))  # mov rax, release
+    a.raw(b"\xFF\xD0")                               # call rax
+    a.rip(b"\xFF\x05", spell_cave + SPELL_RELEASES)  # inc dword [spell_releases]
+    a.label("done")
+    _restore_xmm(a)
+    a.raw(b"\x48\x83\xC4\x60")                       # add rsp, 0x60
+    a.raw(b"\x5E\x5B" + RESTORE)                     # pop rsi, rbx, then the rest
+    a.raw(b"\xC3")
+    return a.done32()
+
+
+def build_anim_update_patch(cave, target, set_motion, change_stat=None, spell_cave=None):
     a = Asm2(cave + CODE2)
     # --- follower: if a new animation is pending for it, call SetMotion(controller, index2); run its AnimUpdate;
     # then give it the world matrix the Lua script parked at KEYMAT (after the game's own rebuild) ---
@@ -508,6 +552,15 @@ def build_anim_update_patch(cave, target, set_motion, change_stat=None):
     a.j32(b"\x0F\x85", "created")
     a.rip(b"\xE8", cave + CODE4)                     # call create_weapon
     a.label("created")
+    # --- the other player's spells: cast them for him, then release them (spells.py, SPELL_CODE) ---
+    if spell_cave is not None:
+        a.rip(b"\x83\x3D", spell_cave + SPELL_REQ, b"\x00")    # cmp dword [spell_req], 0
+        a.j32(b"\x0F\x85", "spell_call")
+        a.rip(b"\x83\x3D", spell_cave + SPELL_COUNT, b"\x00")  # cmp dword [spell_count], 0
+        a.j32(b"\x0F\x84", "spell_done")
+        a.label("spell_call")
+        a.rip(b"\xE8", spell_cave + SPELL_CODE)                # call cast_or_release
+        a.label("spell_done")
     # Keep his weapon shown: some animations (162, ...) set its hidden bits (+0x124 = 0x700) and only a party
     # member's own weapon slots show it again. Only if [weapon]'s holder (+0x6A0) is this Roxas (u32 at +4).
     a.raw(b"\x50\x52")                               # push rax, rdx   (AnimUpdate may take rdx)
@@ -1671,11 +1724,13 @@ class AnimHook:
         self.set_motion = mem.base + SET_MOTION
         self.anim_update = mem.base + ANIM_UPDATE
         self.cave = None
+        self.spell_cave = None
         self.installed = False
 
     def code(self):
         return (build_set_motion_patch(self.cave, self.set_motion),
-                build_anim_update_patch(self.cave, self.anim_update, self.set_motion, self.mem.base + CHANGE_STAT))
+                build_anim_update_patch(self.cave, self.anim_update, self.set_motion, self.mem.base + CHANGE_STAT,
+                                        self.spell_cave))
 
     def disassembly(self):
         import capstone
@@ -1700,6 +1755,9 @@ class AnimHook:
                     raise SystemExit(f"The HUD code at exe+{site:#x} isn't what this patch expects.")
         self.cave = alloc_near(self.mem, self.set_motion, CAVE_SIZE)  # (second page: CODE7; third: CODE5)
         self.mem.write(self.cave, bytes(0x40))
+        self.spell_cave = alloc_near(self.mem, self.anim_update, SPELL_CAVE_SIZE)
+        self.mem.write(self.spell_cave, struct.pack("<IIIII", 0, 0, 8, 0, 0))
+        self.mem.write(self.spell_cave + SPELL_CODE, build_spell_code(self.spell_cave, self.mem.base))
         code1, code2 = self.code()
         code4 = build_create_weapon(self.cave, self.mem.base)
         code5 = build_queue_weapon_files(self.cave, self.mem.base)
@@ -1849,7 +1907,8 @@ class AnimHook:
         from memory import _find_pid
         from watch_writes import OFF_RIP, THREAD_ALL_ACCESS, Context, thread_ids
 
-        pid = _find_pid("KINGDOM HEARTS II FINAL MIX.exe")
+        # This game's threads (same-PC co-op runs two games: by name we'd pause the other one and patch this one live)
+        pid = getattr(self.mem, "pid", None) or _find_pid("KINGDOM HEARTS II FINAL MIX.exe")
         for attempt in range(50):
             handles = []
             for tid in thread_ids(pid):
@@ -1910,6 +1969,34 @@ class AnimHook:
         self.mem.write(self.cave + DMG_TABLE + 16 * free, struct.pack("<Qi", obj, change))
         self.mem.write(self.cave + DMG_ANY, struct.pack("<I", 1))
         return True
+
+    def magic_command(self, slot):
+        """This game's command id for magic slot `slot` (0 Fire .. 4 Magnet, 5 Reflect), or 0 if it isn't loaded
+        (casting it then would read a null pointer)."""
+        if not 0 <= slot < MAGIC_SLOTS:
+            return 0
+        data = struct.unpack("<Q", self.mem.read(self.mem.base + MAGIC_TABLE + MAGIC_STEP * slot + 0x48, 8))[0]
+        return struct.unpack("<H", self.mem.read(data + 0x26, 2))[0] if data else 0
+
+    def cast(self, slot, delay_frames=None):
+        """Have the partner cast magic slot `slot` on his next update and release it `delay_frames` updates later.
+        False if not possible (no spell cave, or the spell isn't loaded here). A cast still waiting (he wasn't
+        updating: hidden, loading) is replaced, so an old one doesn't go off late."""
+        if not (self.installed and self.spell_cave):
+            return False
+        cmd = self.magic_command(slot)
+        if not cmd:
+            return False
+        if delay_frames is not None:
+            self.mem.write(self.spell_cave + SPELL_DELAY, struct.pack("<I", max(1, delay_frames)))
+        self.mem.write(self.spell_cave + SPELL_REQ, struct.pack("<I", cmd))
+        return True
+
+    def spell_counts(self):
+        """(casts started, spells released) on the partner so far."""
+        if not self.spell_cave:
+            return 0, 0
+        return struct.unpack("<II", self.mem.read(self.spell_cave + SPELL_CASTS, 8))
 
     def damage_pending(self):
         table = self.mem.read(self.cave + DMG_TABLE, 16 * DMG_SLOTS)

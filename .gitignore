@@ -6,3 +6,7 @@ revive_test.txt
 anim_log.txt
 *.log
 version.txt
+tools/okhbuild_src/obj/
+tools/okhbuild_src/bin/
+.building
+stop_*.flag

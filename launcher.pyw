@@ -110,6 +110,40 @@ def documents():
     return os.path.join(os.path.expanduser("~"), "Documents")
 
 
+def mods_manager_exe(openkh):
+    """The OpenKH Mods Manager: in the OpenKH folder, or (newer releases) its Apps folder. None if not found."""
+    for d in (openkh or "", os.path.join(openkh or "", "Apps")):
+        exe = os.path.join(d, "OpenKh.Tools.ModsManager.exe")
+        if openkh and os.path.exists(exe):
+            return exe
+    return None
+
+
+def headless_build(openkh):
+    """Build the enabled mods the way the Mods Manager's Build button does, without its window: tools/okhbuild
+    loads the Mods Manager's own code (ModsService.RunPatcherAsync). (ok, reason it couldn't)."""
+    tool = os.path.join(HERE, "tools", "okhbuild", "okhbuild.exe")
+    apps = next((d for d in (os.path.join(openkh or "", "Apps"), openkh or "")
+                 if os.path.exists(os.path.join(d, "OpenKh.Tools.ModsManager.dll"))), None)
+    if not os.path.exists(tool) or not apps:
+        return False, "okhbuild or the Mods Manager's files not found"
+    if mods_manager_running():
+        return False, "the Mods Manager is open (close it so the launcher can build)"
+    try:
+        r = subprocess.run([tool, apps], capture_output=True, text=True, creationflags=NO_WINDOW, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    if r.returncode == 0:
+        return True, ""
+    return False, (r.stdout + r.stderr).strip()[-300:] or f"exit code {r.returncode}"
+
+
+def mods_manager_running():
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenKh.Tools.ModsManager.exe", "/FO", "CSV", "/NH"],
+                         capture_output=True, text=True, creationflags=NO_WINDOW).stdout
+    return "openkh.tools.modsmanager.exe" in out.lower()
+
+
 def check_setup(game_dir, play_as="sora"):
     """(problems, notes, OpenKH folder): what keeps co-op from working for the player who plays `play_as`, read from
     Panacea's settings, the Mods Manager's list of enabled mods and the files it built. Installs the co-op game script
@@ -147,6 +181,13 @@ def check_setup(game_dir, play_as="sora"):
             if os.path.exists(mine) and (not os.path.exists(built) or os.path.getsize(built) != os.path.getsize(mine)):
                 problems.append("The mods changed since the last build: in the Mods Manager, press Build.")
                 break
+    try:  # the mod list changed (switching Sora / Roxas) after the last build
+        built_at = os.path.getmtime(os.path.join(mod_path, "kh2", "patch-package-map.txt"))
+        if os.path.getmtime(os.path.join(openkh, "mods-KH2.txt")) > built_at + 1 and \
+                not any("press Build" in p for p in problems):
+            problems.append("The mod list changed since the last build: in the Mods Manager, press Build.")
+    except OSError:
+        pass
     script = os.path.join(HERE, "lua", "kh2coop.lua")
     target = os.path.join(documents(), GAME_DOCS, "scripts", "kh2", "kh2coop.lua")
     try:
@@ -171,13 +212,16 @@ def in_game(pid=None):
         return False
 
 
-def game_running():
+def game_running(pid=None):
+    """True if the game (that process, if given) is running. (CSV output: the table format cuts names to 25
+    characters, so the full exe name never matched and this always said "not running".)"""
+    filt = f"PID eq {pid}" if pid else f"IMAGENAME eq {GAME_EXE}"
     try:
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}"], capture_output=True, text=True,
+        out = subprocess.run(["tasklist", "/FI", filt, "/FO", "CSV", "/NH"], capture_output=True, text=True,
                              creationflags=NO_WINDOW).stdout
     except OSError:
         return True  # can't tell: let main.py say so
-    return GAME_EXE.lower() in out.lower()
+    return f'"{GAME_EXE.lower()}"' in out.lower()
 
 
 class Launcher:
@@ -1049,22 +1093,7 @@ class Launcher:
                     return "press Build in the Mods Manager, then restart"
             except Exception:
                 return "press Build in the Mods Manager, then restart"
-        mm_exe = os.path.join(openkh, "OpenKh.Tools.ModsManager.exe")
-        if not os.path.exists(mm_exe):
-            return "press Build in the Mods Manager, then restart"
-        chk = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenKh.Tools.ModsManager.exe"],
-                             capture_output=True, text=True, creationflags=NO_WINDOW)
-        if "OpenKh.Tools.ModsManager.exe" in chk.stdout:
-            return "close Mods Manager, press Build, then restart the launcher"
-        try:
-            r = subprocess.run([mm_exe, "mods", "build"], cwd=openkh,
-                               capture_output=True, text=True,
-                               creationflags=NO_WINDOW, timeout=180)
-            if r.returncode == 0:
-                return "restart the launcher to use the new version"
-            return "mod files rebuilt \u2014 press Build in the Mods Manager, then restart"
-        except Exception:
-            return "mod files rebuilt \u2014 press Build in the Mods Manager, then restart"
+        return "mod files rebuilt \u2014 press Build in the Mods Manager, then restart"  # (no command-line build)
 
     # --- the lobby ----------------------------------------------------------------------------------------
     def _me(self):
@@ -1094,17 +1123,25 @@ class Launcher:
             self.set_lobby_note("Connecting — discovering your public address...", S_WARN)
             self.lobby_btn.kh_configure(disabled=True)
             self._lobby_connecting = True
+            self.leave_btn.kh_configure(disabled=False)   # (the wait for a joiner can be long: let them back out)
+            self._lobby_try = getattr(self, "_lobby_try", 0) + 1
+            attempt = self._lobby_try
             role = self.role.get()
             me = self._me()
             def _on_code(c):
                 def _show():
+                    if attempt != self._lobby_try:
+                        return   # (left meanwhile)
                     self._code_display.configure(text=c)
                     self._copy_btn.pack(side="left", padx=(8, 0), pady=(6, 0))
-                    self.set_lobby_note("Share this code with your friend, then both press Ready.", S_WARN)
+                    self.lobby_me.set("")
+                    self.lobby_peer.set("Friend: not joined yet")
+                    self.set_lobby_note("Share this code with your friend and wait for them to join. "
+                                        "(Both windows on this PC? Press Leave and pick Same PC in both.)", S_WARN)
                 self.root.after(0, _show)
             def _connect():
                 lob = P2PLobby(role, code, me, on_code=_on_code if not joining else None)
-                self.root.after(0, lambda: self._on_lobby_connected(lob))
+                self.root.after(0, lambda: self._on_lobby_connected(lob, attempt))
             threading.Thread(target=_connect, daemon=True).start()
         else:
             from lobby import Lobby
@@ -1114,7 +1151,13 @@ class Launcher:
             lob = Lobby(self.role.get(), self.address.get().strip(), self._me())
             self._on_lobby_connected(lob)
 
-    def _on_lobby_connected(self, lob):
+    def _on_lobby_connected(self, lob, attempt=None):
+        if attempt is not None and attempt != getattr(self, "_lobby_try", 0):
+            try:   # the player left (or started over) while this one was still connecting
+                lob.close()
+            except Exception:
+                pass
+            return
         self._lobby_connecting = False
         if lob.error:
             self.set_lobby_note(lob.error, S_ERR)
@@ -1145,9 +1188,15 @@ class Launcher:
         self.ready_btn.kh_configure(text="Not ready" if ready else "Ready")
 
     def leave_lobby(self):
+        self._lobby_try = getattr(self, "_lobby_try", 0) + 1   # (a lobby still connecting is dropped when it ends)
         if getattr(self, "lobby", None):
             self.lobby.close()
-        self.lobby, self.go_at = None, None
+        try:
+            from lobby import close_pending
+            close_pending()   # (a P2P lobby still waiting for a joiner holds UDP 27015 too)
+        except ImportError:
+            pass
+        self.lobby, self.go_at, self._lobby_connecting = None, None, False
         self.lobby_btn.kh_configure(disabled=False)
         self.ready_btn.kh_configure(disabled=True, text="Ready")
         self.leave_btn.kh_configure(disabled=True)
@@ -1271,6 +1320,40 @@ class Launcher:
 
     def _auto_fix_mods(self, game_dir, play_as):
         """Enable the right kh2coop mod, disable conflicting ones, build. Returns (ok, msg)."""
+        # Local mode: both launchers share one game folder, so they must agree on the same mod config.
+        # Always use sora config (v2-roxas) to avoid the two launchers writing conflicting mods-KH2.txt
+        # entries and running competing builds at the same time.
+        local = getattr(self, "local_mode", tk.BooleanVar()).get()
+        if local:
+            play_as = "sora"
+        # Serialise builds across launcher instances (local co-op: two launchers, one OpenKH folder)
+        lock = os.path.join(HERE, ".building")
+        deadline = time.time() + 90
+        while True:
+            try:
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(lock) > 240:  # stale lock
+                        os.remove(lock)
+                        continue
+                except OSError:
+                    pass
+                if time.time() > deadline:
+                    return False, "Another build is still running — try again in a moment"
+                time.sleep(2)
+        try:
+            return self._auto_fix_mods_locked(game_dir, play_as)
+        finally:
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
+
+    def _auto_fix_mods_locked(self, game_dir, play_as):
+        """Inner body of _auto_fix_mods, called with the build lock held."""
         _, _, openkh = check_setup(game_dir, play_as)
         if not openkh:
             return False, "Couldn't find OpenKH folder"
@@ -1288,7 +1371,12 @@ class Launcher:
             new_lines = [l for l in lines if l.strip() not in to_remove]
             if mod not in new_lines:
                 new_lines.append(mod)
-            open(mods_txt, "w", encoding="utf-8").write("\n".join(new_lines) + "\n")
+            if play_as == "roxas" and ROXAS_COMPLETE not in new_lines:
+                if not os.path.isdir(os.path.join(openkh, "mods", "kh2", *ROXAS_COMPLETE.split("/"))):
+                    return False, f"Playing as Roxas needs {ROXAS_COMPLETE}: add it in the Mods Manager first"
+                new_lines.append(ROXAS_COMPLETE)
+            if new_lines != lines:
+                open(mods_txt, "w", encoding="utf-8").write("\n".join(new_lines) + "\n")
         except OSError as e:
             return False, f"Couldn't update mods list: {e}"
         # Rebuild mod source files
@@ -1301,19 +1389,27 @@ class Launcher:
                                capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
             if r.returncode != 0:
                 return False, (r.stderr.strip() or r.stdout.strip() or "make_v2_mod.py failed")
-        # Run silent OpenKH build — skip if Mods Manager is already open (file lock conflict)
-        mm_exe = os.path.join(openkh, "OpenKh.Tools.ModsManager.exe")
-        if not os.path.exists(mm_exe):
-            return False, f"Enabled {mod} — open Mods Manager and press Build"
-        chk = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenKh.Tools.ModsManager.exe"],
-                             capture_output=True, text=True, creationflags=NO_WINDOW)
-        if "OpenKh.Tools.ModsManager.exe" in chk.stdout:
-            return False, "Enabled the mod — close Mods Manager, press Build, then restart the launcher"
-        r = subprocess.run([mm_exe, "mods", "build"], cwd=openkh,
-                           capture_output=True, text=True, creationflags=NO_WINDOW, timeout=180)
-        if r.returncode != 0:
-            return False, f"Enabled {mod} — open Mods Manager and press Build"
-        return True, mod
+        # Never rebuild under a running game: the build rewrites the mod's files, and a game that starts (or loads a
+        # room) meanwhile misses some for good (same-PC co-op: the second game booted during the first launcher's
+        # build and its Roxas never got his motion set, N_ZZ010.mset: a T-pose in every room).
+        if game_running():
+            return False, ("KH2 is already running with the other mod setup: close the game, then press Start "
+                           "(rebuilding now would change its files while it runs)")
+        # First choice: tools/okhbuild runs the Mods Manager's own Build without its window (it must be closed).
+        name = "Roxas" if play_as == "roxas" else "Sora"
+        built, why = headless_build(openkh)
+        if built:
+            return True, mod
+        print(f"headless build: {why}")
+        # Otherwise open the Mods Manager with the new list for the player to press Build. (It reads mods-KH2.txt
+        # when it opens, so an open one must be closed first.)
+        mm_exe = mods_manager_exe(openkh)
+        if not mm_exe:
+            return False, f"Mod list set for {name}: open the Mods Manager, press Build, then Start here"
+        if mods_manager_running():
+            return False, f"Mod list set for {name}: close the Mods Manager, open it again, press Build, then Start"
+        subprocess.Popen([mm_exe], cwd=os.path.dirname(mm_exe))
+        return False, f"Mod list set for {name}: in the Mods Manager window press Build, then Start here again"
 
     def _auto_fix_then_launch(self, game_dir):
         """Background thread: auto-enable mod + build, then continue launch."""
@@ -1329,12 +1425,26 @@ class Launcher:
                                         self.start_btn.configure(state="normal"),
                                         self.stop_btn.configure(state="disabled")))
 
+    def _pid_alive(self, pid):
+        """True if the given process is still running."""
+        try:
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"],
+                                 capture_output=True, text=True, creationflags=NO_WINDOW)
+            return str(pid) in out.stdout
+        except OSError:
+            return False
+
     def _do_launch(self, game_dir):
         """Actually launch the game exe and begin waiting for a save (main thread)."""
         local = getattr(self, "local_mode", tk.BooleanVar()).get()
         if local:
             self._patch_windowed_config(True)
-        if not game_running() or local:
+        # In local mode, reuse the KH2 process we already started this session rather than
+        # launching a third instance every time the user presses Start after a disconnect.
+        existing_pid = getattr(self, "_game_pid", None)
+        if local and existing_pid and self._pid_alive(existing_pid):
+            self.write("KH2 already running (reusing existing window)")
+        elif not game_running() or local:
             try:
                 gp = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
                 self._game_pid = gp.pid
@@ -1355,11 +1465,25 @@ class Launcher:
         """Check the setup, start the game if it isn't running, and start co-op once a save is loaded."""
         if self.proc or self.waiting_since:
             return
+        # Another launcher (same-PC co-op) is building the mod: starting the game now would boot it on half-written
+        # files. Wait for that build, then check again.
+        lock = os.path.join(HERE, ".building")
+        try:
+            building = time.time() - os.path.getmtime(lock) < 240   # (older: left by a launcher that died mid-build)
+        except OSError:
+            building = False
+        if building:
+            self.set_status("Waiting for the other launcher's mod build to finish...", S_WARN)
+            self.root.after(1000, self.start)
+            return
         game_dir = find_game_dir(self.settings.get("game_dir", ""))
         if not game_dir:
             self.set_status("Couldn't find KH2: press \"Game folder...\" and pick the game's folder", S_ERR)
             return
-        problems, notes, self.openkh = check_setup(game_dir, self.play_as.get())
+        # Same PC: both games share one build, always the Sora setup (_auto_fix_mods), so check against that one;
+        # checking against Roxas's made this launcher see a fine setup and launch while the other one rebuilt.
+        local = getattr(self, "local_mode", tk.BooleanVar()).get()
+        problems, notes, self.openkh = check_setup(game_dir, "sora" if local else self.play_as.get())
         for line in notes:
             self.write(line)
         # Auto-fix any problem that only requires Mods Manager actions or make_v2_mod
@@ -1386,13 +1510,11 @@ class Launcher:
         if not openkh:
             game_dir = find_game_dir(self.settings.get("game_dir", ""))
             openkh = check_setup(game_dir, self.play_as.get())[2] if game_dir else None
-        exe = os.path.join(openkh or "", "OpenKh.Tools.ModsManager.exe")
-        running = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenKh.Tools.ModsManager.exe"],
-                                 capture_output=True, text=True, creationflags=NO_WINDOW).stdout
-        if "openkh.tools.modsmanager.exe" in running.lower():
+        exe = mods_manager_exe(openkh)
+        if mods_manager_running():
             self.set_status("The Mods Manager is already open")
-        elif openkh and os.path.exists(exe):
-            subprocess.Popen([exe], cwd=openkh)
+        elif exe:
+            subprocess.Popen([exe], cwd=os.path.dirname(exe))
             self.set_status("Opened the Mods Manager: fix what the log says, press Build, then Start here")
         else:
             self.set_status("Couldn't find the OpenKH Mods Manager", S_ERR)
@@ -1409,8 +1531,13 @@ class Launcher:
 
     def launch_main(self):
         self.waiting_since = None
+        # main.py binds the lobby's port (27015): an open or still-connecting lobby must let it go first
+        if getattr(self, "lobby", None) or getattr(self, "_lobby_connecting", False):
+            self.leave_lobby()
+        pid = getattr(self, "_game_pid", None)   # (main.py --pid uses its own stop file: same-PC co-op)
+        self._stop_path = os.path.join(HERE, f"stop_{pid}.flag") if pid else STOP_FLAG
         try:
-            os.remove(STOP_FLAG)
+            os.remove(self._stop_path)
         except OSError:
             pass
         env = dict(os.environ)
@@ -1456,6 +1583,7 @@ class Launcher:
             self.set_status(problems[0], S_ERR)
             return
         self.save_settings()
+        self._stop_path = STOP_FLAG   # (the echo test's main.py runs without --pid)
         try:
             os.remove(STOP_FLAG)
         except OSError:
@@ -1496,7 +1624,7 @@ class Launcher:
                 pass
             self.echo_proc = None
         self.set_status("Stopping (removing the in-game patches)...")
-        open(STOP_FLAG, "w").close()
+        open(getattr(self, "_stop_path", STOP_FLAG), "w").close()
         self.stop_btn.configure(state="disabled")
         self.stopping_since = time.time()
 
@@ -1504,8 +1632,12 @@ class Launcher:
         if self.proc:
             self.set_status("Stop first, then remove leftover patches", S_ERR)
             return
-        out = subprocess.run([python_exe(), os.path.join(HERE, "unpatch.py")], cwd=HERE, capture_output=True,
-                             text=True, creationflags=NO_WINDOW)
+        pid = getattr(self, "_game_pid", None)
+        if pid and not game_running(pid):
+            self.set_status("The game is closed: nothing to unpatch")
+            return
+        out = subprocess.run([python_exe(), os.path.join(HERE, "unpatch.py")] + (["--pid", str(pid)] if pid else []),
+                             cwd=HERE, capture_output=True, text=True, creationflags=NO_WINDOW)
         self.write((out.stdout + out.stderr).strip() or "unpatch.py finished")
         self.set_status("Leftover patches checked")
 
@@ -1525,7 +1657,7 @@ class Launcher:
             if in_game(getattr(self, "_game_pid", None)):
                 self.write("Save loaded: starting co-op")
                 self.launch_main()
-            elif not game_running() and time.time() - self.waiting_since > 60:
+            elif not game_running(getattr(self, "_game_pid", None)) and time.time() - self.waiting_since > 60:
                 self.waiting_since = None
                 self.start_btn.configure(state="normal")
                 self.stop_btn.configure(state="disabled")
@@ -1561,7 +1693,7 @@ class Launcher:
         killed = getattr(self, "stopping_since", None) and code not in (0, None)
         self.stopping_since = None
         try:
-            os.remove(STOP_FLAG)
+            os.remove(getattr(self, "_stop_path", STOP_FLAG))
         except OSError:
             pass
         if killed or (code not in (0, None)):

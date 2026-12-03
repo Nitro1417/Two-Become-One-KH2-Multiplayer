@@ -52,7 +52,12 @@ GEAR_FORM = struct.Struct("<4sHHHHH16sH")  # ... and, in a Drive form, its off-h
 GEAR_DOWN = struct.Struct("<4sHHHHH16sHBB")  # ... and knocked out (1/0), and a revive count (main.py Revive)
 GEAR_HEAL = struct.Struct("<4sHHHHH16sHBBBHH")  # ... and their latest heal for us: count, HP, MP (revive.py)
 
-_KNOWN_MAGICS = {MAGIC, ENEMY_MAGIC, SYNC_MAGIC, PARTY_MAGIC, FOE_MAGIC, GEAR_MAGIC}
+# Spell packet: the sender cast a spell (spells.py), so the other screen's stand-in casts it too: magic, event
+# number (u8, repeats are ignored), magic slot (u8: 0 Fire .. 4 Magnet, 5 Reflect), room (u32)
+SPELL_MAGIC = b"KH2M"
+SPELL = struct.Struct("<4sBBI")
+
+_KNOWN_MAGICS = {MAGIC, ENEMY_MAGIC, SYNC_MAGIC, PARTY_MAGIC, FOE_MAGIC, GEAR_MAGIC, SPELL_MAGIC}
 _RATE_WINDOW = 1.0   # seconds per rate-limit bucket
 _RATE_MAX    = 20    # max packets per window from an unknown source
 _SYNC_MAX    = 65536 # max bytes for a sync JSON payload
@@ -81,13 +86,24 @@ class Link:
         self.heal = None     # their latest heal for us: (count, HP, MP)
         self.party = None    # their Donald and Goofy: (room, [PARTY_ENTRY], when)
         self.foes = None     # (room, [(slot, entry, x, y, z, yaw, anim)], time received): the host's enemies
+        self.spells = []     # their new casts: (magic slot, room), oldest first; main.py empties it
+        self._spell_seen = []    # the latest spell event numbers taken
         # Security state
         self._token: bytes | None = os.urandom(4) if host_ip is None else None
         self._blocked = 0    # packets dropped due to wrong token or non-peer source
         self._rate: dict = {}  # addr -> [count, window_start] for pre-connection rate limiting
         self._last_hello = 0.0   # joiner: time of last HELLO send (retries until token arrives)
         if host_ip is None:
-            self.sock.bind(("0.0.0.0", port))
+            # The launcher's lobby uses this port until just before main.py starts: wait a moment for it to let go.
+            for attempt in range(20):
+                try:
+                    self.sock.bind(("0.0.0.0", port))
+                    break
+                except OSError:
+                    if attempt == 19:
+                        raise OSError(f"UDP port {port} is still in use (is a lobby open in the launcher, "
+                                      f"or another co-op window hosting?)")
+                    time.sleep(0.25)
         else:
             self.peer = (host_ip, port)
             self.sock.sendto(HELLO, self.peer)
@@ -131,6 +147,11 @@ class Link:
         if self.peer is not None:
             data = PARTY_HEAD.pack(self._xm(PARTY_MAGIC), room & 0xFFFFFFFF, len(entries))
             self.sock.sendto(data + b"".join(PARTY_ENTRY.pack(*e) for e in entries), self.peer)
+
+    def send_spell(self, event: int, slot: int, room: int) -> None:
+        if self.peer is not None:
+            self.sock.sendto(SPELL.pack(self._xm(SPELL_MAGIC), event & 0xFF, slot & 0xFF, room & 0xFFFFFFFF),
+                             self.peer)
 
     def send_sync(self, payload: bytes) -> None:
         if self.peer is not None:
@@ -242,6 +263,12 @@ class Link:
                     _, _, hp, max_hp = GEAR_HP.unpack_from(data)
                     if max_hp:
                         self.hp = (hp, max_hp)
+                continue
+            if data[:4] == SPELL_MAGIC and len(data) >= SPELL.size:
+                _, event, slot, room = SPELL.unpack_from(data)
+                if event not in self._spell_seen:  # each event is sent a few times against loss (any order)
+                    self._spell_seen = (self._spell_seen + [event])[-16:]
+                    self.spells.append((slot, room))
                 continue
             if data[:4] == PARTY_MAGIC:
                 _, room, count = PARTY_HEAD.unpack_from(data)

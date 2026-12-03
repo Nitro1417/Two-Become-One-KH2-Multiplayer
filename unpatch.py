@@ -7,6 +7,7 @@ all game threads paused. Safe to run when nothing is patched (it then does nothi
 """
 import json
 import os
+import sys
 
 from anim_hook import (ANIM_UPDATE, ANIM_UPDATE_ORIGINAL, HUD_TEARDOWN, HUD_TEARDOWN_ORIGINAL, PARTY_MEMBER_FN,
                        LOCK_SKIPS, MENU_PATCHES, REVIVE_ORIGINAL, REVIVE_SITE,
@@ -22,7 +23,9 @@ MATRIX_REBUILT_ORIGINAL = bytes.fromhex("488BCFE84AD9FEFF")  # Steam 1.0.0.2
 
 def main():
     cfg = json.load(open(os.path.join(HERE, "config.json")))
-    mem = GameMemory(cfg["process_name"])
+    # --pid <n>: that game only (same-PC co-op runs two games; the other may still be playing, patched)
+    pid = int(sys.argv[sys.argv.index("--pid") + 1]) if "--pid" in sys.argv else None
+    mem = GameMemory(cfg["process_name"], pid=pid)
     hook = AnimHook(mem)
     writes = []
     for addr, orig in ((mem.base + MATRIX_REBUILT, MATRIX_REBUILT_ORIGINAL), (mem.base + ANIM_UPDATE, ANIM_UPDATE_ORIGINAL),

@@ -75,6 +75,7 @@ class GameMemory:
             pid = _find_pid(process_name)
         if pid is None:
             raise RuntimeError(f"{process_name} is not running. Start KH2 first.")
+        self.pid = pid   # (same-PC co-op: two games of the same name; anything per-process must use this)
         self.handle = k32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
         if not self.handle:
             raise RuntimeError("Couldn't open the game process. Try running as administrator.")

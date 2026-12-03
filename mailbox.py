@@ -80,6 +80,18 @@ class Mailbox:
         if time.time() - self.last_beat > 2:
             self.heartbeat()
 
+    def write_standby(self, partner=0):
+        """Keep the mailbox alive while the other player hasn't connected yet.
+        Uses room 0xFFFF (not a real room) so the Lua's different-room branch fires and
+        hides the spawned stand-in each frame even before anyone connects."""
+        self.seq += 1
+        # partner address + follow=0 + mode=2 (v2: always, so the Lua's different-room branch runs)
+        self.mem.write(self.addr + 0x40, struct.pack("<QII", partner, 0, 2))
+        # seq, active=1, room=0xFFFF, door=0, pos=(0,-10000,0), rot=0
+        self.mem.write(self.addr + 4, struct.pack("<IIHH4f", self.seq, 1, 0xFFFF, 0, 0.0, -10000.0, 0.0, 0.0))
+        if time.time() - self.last_beat > 2:
+            self.heartbeat()
+
     def close(self):
         try:
             self.mem.write(self.addr + 8, struct.pack("<I", 0))

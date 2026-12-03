@@ -134,7 +134,14 @@ your save right then, at the same time). It uses the same port as the co-op (UDP
 - **Enemies:** the host's game runs them; the other player's enemies copy them (position, facing, moves), so
   attacks aimed at Roxas on the host's screen hit the other player for real. Damage and kills count in both games.
 - **HUD:** the other player's HP and MP, live, in Roxas's gauge (his face, hurt and low-HP looks).
-- **Progress:** story, chests, rooms visited, puzzle pieces, munny and items. Story changes from your partner
+- **Munny:** munny your partner picks up is added to yours too, but what they spend comes out of their wallet
+  only (and yours out of yours).
+- **Shops:** what you buy stays with you, and what you sell (and the munny for it) is yours only. To buy
+  something **for your partner**, pick **Buy 4 Partner** in the shop menu: everything you buy from that list
+  goes to them. (Or press **F7** before buying: the next purchase goes to them; F7 again cancels.)
+- **Synthesis:** a material either of you picks up is added for both, but synthesizing is yours alone: the
+  materials you use come out of your inventory only, and the item you make stays with you.
+- **Progress:** story, chests, rooms visited, puzzle pieces and items. Story changes from your partner
   arrive when you next go through a door. Personal: level, HP/MP, equipment, abilities, Drive form levels.
   (`--no-share` turns sharing off.)
 

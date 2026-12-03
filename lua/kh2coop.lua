@@ -21,8 +21,71 @@ local SPAWNED_COPIES = {POS, 0x838, 0x878}
 -- (His keyblade is a real weapon the game builds and attaches itself: main.py / anim_hook.py.)
 local ANIM = 0x170  -- +0x170/+0x178 animation data pointers, +0x180 index, +0x184 ID
 
+-- Always-on stand-in hider: scans the character arena (exe+0x2500000..0x2600000) once per room
+-- to find the spawned partner object (any PARTNER_ENTRIES entry id).  Uses exe-relative reads
+-- (ReadShort/ReadLong without A) so the exe base address is never needed for the scan itself,
+-- then derives exe_base from Sora's known absolute pointer to construct the absolute address
+-- needed for WriteFloatA/WriteIntA writes.
+local frame        = 0          -- frames since load (_OnFrame)
+local luaHid       = false      -- this script hid the stand-in (undone once when he's back in our room)
+local ARENA_LO     = 0x2500000  -- exe-relative start of the character object arena
+local ARENA_STRIDE = 0x200      -- scan step (512 bytes; covers any ≥512-byte-aligned object)
+local _arena_abs   = nil        -- absolute address of the partner object (cached per room)
+local _arena_room  = nil        -- room value at time of last scan
+local _arena_scan  = -999       -- frame of the last scan (rescanned every second while not found)
+
+local function _arena_hide()
+    local room = ReadShort(ROOM)
+    -- The cached object must still be him (the room's objects get rebuilt, e.g. after Sora goes down)
+    if _arena_abs and not PARTNER_ENTRIES[ReadShortA(_arena_abs + ENTRY_ID)] then
+        _arena_abs = nil
+    end
+    if room ~= _arena_room or (not _arena_abs and frame - _arena_scan >= 60) then
+        _arena_room, _arena_abs, _arena_scan = room, nil, frame
+        -- Pick a party member whose entry id is not in PARTNER_ENTRIES as the exe_base anchor.
+        local ref_abs, ref_eid = 0, 0
+        for _, ptr in ipairs({PARTY, DONALD, DONALD + 8}) do
+            local a = ReadLong(ptr)
+            if a ~= 0 then
+                local e = ReadShortA(a + ENTRY_ID)
+                if e ~= 0 and not PARTNER_ENTRIES[e] then
+                    ref_abs, ref_eid = a, e
+                    break
+                end
+            end
+        end
+        local exe_base, partner_off
+        for k = 0, 2047 do
+            local off = ARENA_LO + k * ARENA_STRIDE
+            local eid = ReadShort(off + ENTRY_ID)
+            -- Use the first matching anchor slot to pin exe_base.
+            if eid == ref_eid and ref_eid ~= 0 and not exe_base then
+                exe_base = ref_abs - off
+            end
+            -- First slot with a PARTNER_ENTRIES entry that has a live controller.
+            if PARTNER_ENTRIES[eid] and ReadLong(off + 0x158) ~= 0 and not partner_off then
+                partner_off = off
+            end
+            if exe_base and partner_off then break end
+        end
+        if exe_base and partner_off then
+            _arena_abs = exe_base + partner_off
+        end
+    end
+    local abs = _arena_abs
+    if not abs then return end
+    luaHid = true
+    WriteIntA(abs + 0x124, ReadIntA(abs + 0x124) | 0x180)
+    WriteFloatA(abs + 0xA08, 0)
+    for _, at in ipairs(SPAWNED_COPIES) do
+        WriteFloatA(abs + at,     0)
+        WriteFloatA(abs + at + 4, -10000)
+        WriteFloatA(abs + at + 8, 0)
+    end
+end
+
 local STATUS_FILE = os.getenv("USERPROFILE") .. "\\Documents\\My Games\\KINGDOM HEARTS HD 1.5+2.5 ReMIX\\kh2coop_status.txt"
-local mailbox, startTime, frame, lastSeq, staleFrames = nil, 0, 0, -1, 999
+local mailbox, startTime, lastSeq, staleFrames = nil, 0, -1, 999
 local lastStatus = nil
 
 local function status(text)
@@ -123,7 +186,10 @@ function _OnFrame()
     frame = frame + 1
     if frame % 30 == 0 then refreshMailbox() end
     if frame % 60 == 0 then writeReport() end
-    if not mailbox then return end
+    if not mailbox then
+        _arena_hide()
+        return
+    end
 
     -- Stop driving Donald if main.py stops sending (AI takes over again).
     local seq = ReadIntA(mailbox + 4)
@@ -134,11 +200,32 @@ function _OnFrame()
     end
     if staleFrames > 30 or ReadIntA(mailbox + 8) ~= 1 then
         status("connected, but main.py isn't sending")
+        -- (only after a real silence: a room load pauses main.py's updates for a moment)
+        if staleFrames > 120 or ReadIntA(mailbox + 8) ~= 1 then _arena_hide() end
         return
     end
     followThroughDoors()
     if ReadShort(ROOM) ~= ReadShortA(mailbox + 12) then
         status("connected; other player is in a different room")
+        -- Hide the spawned partner the same way anim_hook's PARTNER_HIDE patch does it:
+        -- zero the fade (+0xA08), set the "hidden" bits in flags (+0x124), and sink underground.
+        -- All three every frame so the game can't restore any of them before the next frame.
+        if ReadIntA(mailbox + 0x4C) == 2 then
+            local named = ReadLongA(mailbox + 0x40)
+            if named ~= 0 and PARTNER_ENTRIES[ReadShortA(named + ENTRY_ID)] then
+                luaHid = true
+                WriteIntA(named + 0x124, ReadIntA(named + 0x124) | 0x180)
+                WriteFloatA(named + 0xA08, 0)
+                for _, at in ipairs(SPAWNED_COPIES) do
+                    WriteFloatA(named + at,     0)
+                    WriteFloatA(named + at + 4, -10000)
+                    WriteFloatA(named + at + 8, 0)
+                end
+            else
+                -- named is 0: main.py hasn't located the partner yet; fall back to the arena scan.
+                _arena_hide()
+            end
+        end
         return
     end
 
@@ -155,6 +242,12 @@ function _OnFrame()
     if obj == 0 then
         status("connected; no " .. who .. " in this room")
         return
+    end
+    -- Undo our own hiding once he's back in our room (only then: main.py hides him too, under a Drive form)
+    if luaHid and ReadIntA(mailbox + 0x4C) == 2 then
+        WriteIntA(obj + 0x124, ReadIntA(obj + 0x124) & 0xFFFFFE7F)  -- clear hidden bits
+        WriteFloatA(obj + 0xA08, 1.0)
+        luaHid = false
     end
     status("driving " .. who)
     local yaw = ReadFloatA(mailbox + 28)

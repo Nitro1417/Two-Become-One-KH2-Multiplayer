@@ -817,26 +817,30 @@ class KH2Game:
             pass
 
     def close(self):
-        if getattr(self, "_puppets", None) and self.anim:
-            for p, _ in self._puppets.values():
-                self.anim.hook.puppet(p, 0, 0, (0, 0, 0), 0, False)
-        if self.drive_patched:
-            import drive_patch
+        # Each step on its own: if the game already closed (or crashed), the writes fail, and one failure must not
+        # skip the rest (the stop file's removal, the launcher's cleanup).
+        def step(fn):
             try:
-                drive_patch.set_patch(self.mem, False)
+                fn()
             except OSError:
                 pass  # the game is already gone
-        if getattr(self, "forms", None):
-            self.forms.stop()
-        if getattr(self, "revive", None):
-            self.revive.stop()
-        if getattr(self, "party", None):
-            self.party.stop()
+
+        if getattr(self, "_puppets", None) and self.anim:
+            for p, _ in self._puppets.values():
+                step(lambda p=p: self.anim.hook.puppet(p, 0, 0, (0, 0, 0), 0, False))
+        if self.drive_patched:
+            import drive_patch
+            step(lambda: drive_patch.set_patch(self.mem, False))
+        if getattr(self, "shop_menu", None):
+            step(self.shop_menu.uninstall)
+        for part in ("forms", "revive", "party"):
+            if getattr(self, part, None):
+                step(getattr(self, part).stop)
         if self.anim:
             from anim_hook import HUD_GAUGE
             if HUD_GAUGE:
-                self._hide_old_gauges()
-            self.anim.close()
+                step(self._hide_old_gauges)
+            step(self.anim.close)
         if self.mailbox:
             self.mailbox.close()
 
@@ -976,6 +980,7 @@ def loop(args, cfg, game, link, record):
     show = not args.send_only and not args.replay
     smoother = Smoother(args.interp, args.delay)
     start = last_print = last_foes = last_gear = last_states = time.time()
+    last_state_at = 0.0   # when the other player's state last came through (standby only after a long silence)
     received = 0
     foes = []
     # Enemy sync (v2): the host's enemies drive the joiner's. Not in the solo echo test (joining this PC): there the
@@ -992,6 +997,13 @@ def loop(args, cfg, game, link, record):
         sync = SaveSync(GameStore(game.mem), link.send_sync, args.role, adopt=args.adopt == "yes",
                         log=lambda m: print(f"  [shared] {m}"))
         print("Sharing progress: story, chests, rooms visited, munny, items.")
+        try:   # "Buy for Partner" in the shop menu: what you buy from that list goes to the other player
+            from shop_menu import ShopMenu
+            game.shop_menu = ShopMenu(game.mem, log=lambda m: print(f"  [shared] {m}"))
+            if game.shop_menu.install():
+                sync.partner_mode = game.shop_menu.partner_mode
+        except OSError as e:
+            print(f"  [shared] shop menu: not added ({e})")
     revive = None  # (v2) knocked out instead of Game Over while the other player is up and here; their Cure revives
     if args.v2 and isinstance(game, KH2Game) and game.apply and game.anim and not args.send_only:
         from revive import Revive
@@ -1002,7 +1014,12 @@ def loop(args, cfg, game, link, record):
         receiver = args.v2 and game.apply and game.anim and args.play_as == "roxas"
         if receiver or args.play_as != "roxas":
             party = game.party = PartySync(game, link, sender=args.play_as != "roxas")
-    stop_file = os.path.join(HERE, "stop.flag")
+    spells = None  # (v2) the other player's spells shown on their stand-in here; ours sent to them (spells.py)
+    if args.v2 and isinstance(game, KH2Game):   # (--send-only, the echo test's host: sends only, no stand-in)
+        from spells import SpellSync
+        spells = SpellSync(game, link)
+    # Its own stop file per game (same-PC co-op: one shared file made one launcher's Stop end both players' co-op)
+    stop_file = os.path.join(HERE, f"stop_{args.pid}.flag" if args.pid else "stop.flag")
     while not args.seconds or time.time() - start < args.seconds:
         tick = time.time()
         if os.path.exists(stop_file):  # clean stop from another program: patches get removed on the way out
@@ -1018,6 +1035,8 @@ def loop(args, cfg, game, link, record):
                 revive.tick(mine)
             if party:
                 party.tick()
+            if spells:
+                spells.tick(room)
             if tick - last_gear >= 0.25 and hasattr(game, "local_keyblade"):
                 hp = game.local_hp()
                 if revive and revive.down:   # (knocked out: 0 HP, as the HUD shows it; the real HP is 1)
@@ -1038,6 +1057,8 @@ def loop(args, cfg, game, link, record):
             record.write(f"{now_ms()},{room},{pos[0]:.3f},{pos[1]:.3f},{pos[2]:.3f},{rot:.4f},{anim},{encode(foes)}\n")
 
         travel.poll_keys()
+        if sync and travel.keys:
+            sync.poll_keys()   # F7: the next purchase goes to the other player
         recv = now_ms()
         for _, sender_ms, r_room, r_pos, r_rot, r_anim in link.poll():
             received += 1
@@ -1052,9 +1073,31 @@ def loop(args, cfg, game, link, record):
             except OSError:
                 pass  # loading
         state = smoother.sample(recv)
+        if state:
+            last_state_at = tick
         if state and show:
             game.follow = travel.follow
             game.apply_remote(*state)
+        elif args.v2 and isinstance(game, KH2Game) and show and tick - last_state_at > 2:
+            # Nothing from the other player for a while (not connected yet, or they quit): keep the spawned stand-in
+            # hidden so it doesn't wander visibly on its own. (Not on short gaps: a room load pauses their packets,
+            # and standing by then sank him and broke the sync.)
+            try:
+                partner = game._partner()
+            except OSError:
+                partner = 0
+            if game.anim and partner:
+                try:
+                    game._hide_partner(partner, True)
+                except OSError:
+                    pass
+            if game.mailbox:
+                try:
+                    # Write a standby mailbox entry (active=1, room=0xFFFF) so the Lua's
+                    # different-room branch fires every frame and applies the hide directly.
+                    game.mailbox.write_standby(partner)
+                except OSError:
+                    pass
         if link.gear and show and hasattr(game, "partner_keyblade"):
             game.partner_keyblade(link.gear)
             game.partner_form_key = link.form_key
@@ -1075,6 +1118,8 @@ def loop(args, cfg, game, link, record):
             dropped = f", {link.dropped} dropped by simulator" if link.dropped else ""
             if sync:
                 dropped += f", shared changes sent {sync.sent} / applied {sync.applied}"
+            if spells and (spells.sent or spells.shown or spells.skipped):
+                dropped += ", " + spells.status()
             print(f"[{received} updates received{dropped}] {status}")
             last_print = tick
         time.sleep(max(0, interval - (time.time() - tick)))
