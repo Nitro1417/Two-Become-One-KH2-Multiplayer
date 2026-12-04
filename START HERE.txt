@@ -1,4 +1,4 @@
 Open SETUP_V2.md and follow it step by step (both PCs need this same kh2coop folder).
 Short version: OpenKH Mods Manager (extract game data, Panacea, LuaBackend), Roxas Complete mod from GitHub
-(GeminiHero/Roxas-Complete-OpenKH), Python 3 with: python -m pip install numpy pillow, then build the co-op mod
-with make_v2_mod.py and start with launcher.pyw.
+(GeminiHero/Roxas-Complete-OpenKH), Python 3 with: python -m pip install numpy pillow pywebview, then build the co-op mod
+with make_v2_mod.py and start with "Two Become One.exe" (or launcher.pyw). The first start adds a desktop shortcut.

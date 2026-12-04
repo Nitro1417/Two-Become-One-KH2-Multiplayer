@@ -74,7 +74,7 @@ networks, and public too if you use a VPN that shows up as public).
 
 ## 6. Playing
 
-**Easiest: the launcher.** Double-click **`launcher.pyw`** in the `kh2coop` folder. Pick who you **play as**
+**Easiest: the launcher.** Double-click **`Two Become One.exe`** (the keyblade icon) in the `kh2coop` folder, or `launcher.pyw`. The first time, it adds a **Two Become One** shortcut to your desktop. (Windows may say "Windows protected your PC" the first time: press **More info**, then **Run anyway**.) Pick who you **play as**
 (Sora or Roxas), then **Host** or **Join a friend** (type their address), check the options, press **Start**. It checks your mods (it tells you if something
 needs enabling or a Build in the Mods Manager), installs the co-op game script (step 3), starts the game, and
 starts co-op as soon as you load a save. **Stop** ends it cleanly; the status line says when you're connected; it

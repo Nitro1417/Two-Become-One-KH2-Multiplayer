@@ -10,3 +10,5 @@ tools/okhbuild_src/obj/
 tools/okhbuild_src/bin/
 .building
 stop_*.flag
+tools/tbo_exe_src/obj/
+tools/tbo_exe_src/bin/

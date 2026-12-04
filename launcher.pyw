@@ -309,6 +309,29 @@ class Api:
     def open_folder(self):
         os.startfile(HERE)
 
+    def make_shortcut(self):
+        """A 'Two Become One' shortcut on the desktop with the keyblade icon (a .pyw file can't have its own)."""
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf)   # CSIDL_DESKTOPDIRECTORY (OneDrive too)
+        desktop = buf.value or os.path.join(os.path.expanduser("~"), "Desktop")
+        starter = os.path.join(HERE, "Two Become One.exe")   # (tools/tbo_exe_src: opens launcher.pyw with Python)
+        if os.path.exists(starter):
+            target, args = starter, ""
+        else:
+            target = sys.executable
+            if os.path.basename(target).lower() == "python.exe":
+                target = os.path.join(os.path.dirname(target), "pythonw.exe")
+            args = f'"{os.path.join(HERE, "launcher.pyw")}"'
+        env = dict(os.environ, TBO_LNK=os.path.join(desktop, "Two Become One.lnk"), TBO_EXE=target,
+                   TBO_ARG=args, TBO_DIR=HERE, TBO_ICO=os.path.join(HERE, "icon.ico"))
+        ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:TBO_LNK); $s.TargetPath=$env:TBO_EXE; "
+              "$s.Arguments=$env:TBO_ARG; $s.WorkingDirectory=$env:TBO_DIR; $s.IconLocation=$env:TBO_ICO+',0'; "
+              "$s.Description='Two Become One - KH2 co-op launcher'; $s.Save()")
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, capture_output=True, text=True,
+                           creationflags=NO_WINDOW)
+        return r.returncode == 0
+
     def minimize(self):
         window.minimize()
 
@@ -320,10 +343,24 @@ if __name__ == "__main__":
     if not _ensure_webview():
         _classic()
     import webview
+    try:   # (its own taskbar entry with the keyblade icon, instead of being grouped under Python's)
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TwoBecomeOne.Launcher")
+    except Exception:
+        pass
     loop = Loop()
     window = None
     app = WebLauncher(loop)
     threading.Thread(target=loop.run, daemon=True).start()
+    if not app.settings.get("shortcut_made"):   # first run: the desktop shortcut with the keyblade icon, once
+        def _first_shortcut():
+            if Api().make_shortcut():
+                def done():
+                    app.settings["shortcut_made"] = True
+                    app.save_settings()
+                    app.write("Added a \"Two Become One\" shortcut to your desktop")
+                on_loop(done)
+        loop.after(1500, lambda: threading.Thread(target=_first_shortcut, daemon=True).start())
     window = webview.create_window(f"KH2 Co-op  v{L.VERSION}", os.path.join(HERE, "launcher_ui", "index.html"),
                                    js_api=Api(), width=1280, height=760, min_size=(1080, 680), frameless=True,
                                    easy_drag=False, background_color="#07080f")

@@ -79,6 +79,9 @@ $("#discordBtn").addEventListener("click", () => api.open_url(cfg.discord));
 $("#discordCard").addEventListener("click", () => api.open_url(cfg.discord));
 $("#githubBtn").addEventListener("click", () => api.open_url("https://github.com/" + cfg.repo));
 $("#allNews").addEventListener("click", () => api.open_url("https://github.com/" + cfg.repo + "/releases"));
+$("#makeShortcut").addEventListener("click", async () => {
+  toast((await api.make_shortcut()) ? "Shortcut added to your desktop" : "Couldn't make the shortcut");
+});
 $("#folderBtn").addEventListener("click", () => api.open_folder());
 $("#minBtn").addEventListener("click", () => api.minimize());
 $("#closeBtn").addEventListener("click", () => api.close());
