@@ -173,7 +173,7 @@ async function boot(a) {
   $("#codeInput").value = (cfg.code || "").slice(0, 4);
   $("#addrInput").value = cfg.address || "";
   $("#gameDir").textContent = cfg.game_dir || "Not found: press Change and pick the game's folder";
-  $("#about").textContent = `Two Become One ${cfg.version_txt || "v" + cfg.version} · KH2 Final Mix co-op · github.com/${cfg.repo}`;
+  $("#about").textContent = `Two Become One ${cfg.version_txt || "v" + cfg.version} · KH2 Final Mix co-op · github.com/${cfg.repo} · Character portraits by xFenrir (Instagram)`;
   render();
   poll();
   loadNews();
