@@ -1,1745 +1,335 @@
-﻿"""KH2 co-op launcher: host or join a game without typing commands (double-click this file).
+"""KH2 co-op launcher, modern edition: the same logic as launcher_classic.pyw (setup checks, auto mod build, lobby, starting
+main.py, updates) behind an HTML/CSS window (pywebview, Edge WebView2). Double-click this file.
 
-Starts main.py (version 2) with the chosen options, shows whether the other player is connected, and stops it
-cleanly (stop.flag: main.py removes its in-game patches on the way out). Remembers the last address and options in
-launcher.json. Uses only Python's own Tkinter.
+launcher_classic.pyw's Launcher class runs unchanged on its own thread here: its Tk variables and widgets are replaced by
+small stand-ins that just remember their values, and the page reads them every quarter second (Api.state). Falls
+back to the classic launcher_classic.pyw if pywebview can't be installed or started.
 """
-import json
+import heapq
+import importlib.util
+import itertools
 import os
-import queue
-import re
-import shutil
 import subprocess
 import sys
 import threading
 import time
-import tkinter as tk
-from tkinter import ttk
-
-VERSION = "1.0.0"
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS = os.path.join(HERE, "launcher.json")
-STOP_FLAG = os.path.join(HERE, "stop.flag")
-GAME_EXE = "KINGDOM HEARTS II FINAL MIX.exe"
-NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: main.py runs without a console of its own
-DEFAULTS = {"role": "host", "play_as": "sora", "address": "", "share": True, "adopt": True, "enemy_sync": True,
-            "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True,
-            "local_mode": False}
-GO_GRACE = 1.5   # seconds the host's lobby keeps sending after the countdown, before main.py may take the port
-
-# Set to "yourhost:7420" after deploying relay_server.py for lobby-code mode (no port forwarding).
-# Leave empty to use direct UDP (requires the host to forward port 27015).
-from lobby import SIGNAL_URL as RELAY_URL   # RELAY_URL kept for internal use
-
-# KH2 color palette
-BG      = "#0d0f18"
-BG_TUPLE = (13, 15, 24)
-SURFACE = "#141824"
-BORDER  = "#1e2438"
-FG      = "#e8e4d8"
-FG2     = "#6a6858"
-GOLD    = "#c8922a"
-GOLD_HI = "#e0a830"
-LOG_BG  = "#080a12"
-LOG_FG  = "#a0b898"
-S_OK    = "#3aaa4a"
-S_WARN  = "#c87820"
-S_INFO  = "#c8a040"
-S_ERR   = "#c03020"
-
-# Auto-update: set to your GitHub username/repo (e.g. "user/kh2coop") to enable, or leave "" to disable.
-# The launcher checks for a new release on startup and offers a one-click download + install.
-# Releases should be a .zip with the kh2coop files at the root (same layout as the kh2coop folder here).
-GITHUB_REPO = "Nitro1417/Two-Become-One-KH2-Multiplayer"
+sys.path.insert(0, HERE)
+NO_WINDOW = 0x08000000
+DISCORD = "https://discord.gg/CtEfZQmGVh"
 
 
-def python_exe():
-    """The console Python next to the one running us (pythonw.exe -> python.exe), so main.py's output can be read."""
+def _ensure_webview():
+    try:
+        import webview  # noqa: F401
+        return True
+    except ImportError:
+        pass
     exe = sys.executable
     if os.path.basename(exe).lower() == "pythonw.exe":
-        console = os.path.join(os.path.dirname(exe), "python.exe")
-        if os.path.exists(console):
-            return console
-    return exe
-
-
-GAME_FOLDER = "KINGDOM HEARTS -HD 1.5+2.5 ReMIX-"
-GAME_DOCS = os.path.join("My Games", "KINGDOM HEARTS HD 1.5+2.5 ReMIX")
-# Who you play decides the mods: the Sora player sees the other player as Roxas (kh2coop/v2-roxas); the Roxas player
-# plays with Roxas Complete on and sees the other player as Sora (kh2coop/v2-sora, make_v2_mod.py --sora).
-ROXAS_COMPLETE = "GeminiHero/Roxas-Complete-OpenKH"
-MODS = {"sora": "kh2coop/v2-roxas", "roxas": "kh2coop/v2-sora"}
-OLD_MODS = ("kh2coop/partner-roxas", "kh2coop/partner-sora")  # version 1's: not together with version 2
-MOD_FILES = ("obj/N_ZZ010.mdlx", "obj/N_ZZ010.mset", "obj/N_ZZ010.a.us")  # built into Panacea's folder when built
-
-
-def steam_libraries():
-    """Steam library folders on this PC (Steam's path from the registry, the others from libraryfolders.vdf)."""
-    roots = []
+        exe = os.path.join(os.path.dirname(exe), "python.exe")
     try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
-            roots.append(os.path.normpath(winreg.QueryValueEx(key, "SteamPath")[0]))
-    except OSError:
-        pass
-    roots.append(r"C:\Program Files (x86)\Steam")
-    libs = []
-    for root in roots:
-        libs.append(root)
-        try:
-            text = open(os.path.join(root, "steamapps", "libraryfolders.vdf"), encoding="utf-8").read()
-            libs += [p.replace("\\\\", "\\") for p in re.findall(r'"path"\s+"([^"]+)"', text)]
-        except OSError:
-            pass
-    return list(dict.fromkeys(os.path.normcase(os.path.normpath(p)) for p in libs))
-
-
-def find_game_dir(saved=""):
-    for d in [saved] + [os.path.join(lib, "steamapps", "common", GAME_FOLDER) for lib in steam_libraries()]:
-        if d and os.path.exists(os.path.join(d, GAME_EXE)):
-            return d
-    return None
-
-
-def documents():
-    import ctypes
-    buf = ctypes.create_unicode_buffer(260)
-    if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:  # CSIDL_PERSONAL: Documents
-        return buf.value
-    return os.path.join(os.path.expanduser("~"), "Documents")
-
-
-def mods_manager_exe(openkh):
-    """The OpenKH Mods Manager: in the OpenKH folder, or (newer releases) its Apps folder. None if not found."""
-    for d in (openkh or "", os.path.join(openkh or "", "Apps")):
-        exe = os.path.join(d, "OpenKh.Tools.ModsManager.exe")
-        if openkh and os.path.exists(exe):
-            return exe
-    return None
-
-
-def headless_build(openkh):
-    """Build the enabled mods the way the Mods Manager's Build button does, without its window: tools/okhbuild
-    loads the Mods Manager's own code (ModsService.RunPatcherAsync). (ok, reason it couldn't)."""
-    tool = os.path.join(HERE, "tools", "okhbuild", "okhbuild.exe")
-    apps = next((d for d in (os.path.join(openkh or "", "Apps"), openkh or "")
-                 if os.path.exists(os.path.join(d, "OpenKh.Tools.ModsManager.dll"))), None)
-    if not os.path.exists(tool) or not apps:
-        return False, "okhbuild or the Mods Manager's files not found"
-    if mods_manager_running():
-        return False, "the Mods Manager is open (close it so the launcher can build)"
-    try:
-        r = subprocess.run([tool, apps], capture_output=True, text=True, creationflags=NO_WINDOW, timeout=600)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return False, str(e)
-    if r.returncode == 0:
-        return True, ""
-    return False, (r.stdout + r.stderr).strip()[-300:] or f"exit code {r.returncode}"
-
-
-def mods_manager_running():
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenKh.Tools.ModsManager.exe", "/FO", "CSV", "/NH"],
-                         capture_output=True, text=True, creationflags=NO_WINDOW).stdout
-    return "openkh.tools.modsmanager.exe" in out.lower()
-
-
-def check_setup(game_dir, play_as="sora"):
-    """(problems, notes, OpenKH folder): what keeps co-op from working for the player who plays `play_as`, read from
-    Panacea's settings, the Mods Manager's list of enabled mods and the files it built. Installs the co-op game script
-    if it's missing or old."""
-    mod, other = MODS[play_as], MODS["roxas" if play_as == "sora" else "sora"]
-    problems, notes, openkh = [], [], None
-    settings = os.path.join(game_dir, "panacea_settings.txt")
-    if not os.path.exists(settings):
-        return ["OpenKH's Panacea isn't installed in the game folder: run the OpenKH Mods Manager setup wizard."], notes, None
-    mod_path = next((line.split("=", 1)[1].strip() for line in open(settings, encoding="utf-8", errors="replace")
-                     if line.startswith("mod_path=")), "")
-    openkh = os.path.dirname(mod_path) if mod_path else None
-    if not openkh or not os.path.isdir(openkh):
-        return ["Couldn't find the OpenKH folder from Panacea's settings: run the Mods Manager setup wizard."], notes, None
-    try:
-        enabled = [line.strip() for line in open(os.path.join(openkh, "mods-KH2.txt"), encoding="utf-8")]
-    except OSError:
-        enabled = []
-    source = os.path.join(openkh, "mods", "kh2", *mod.split("/"))
-    if not os.path.isdir(source):
-        problems.append(f"{mod} isn't made yet: run make_v2_mod.py{' --sora' if play_as == 'roxas' else ''}"
-                        " (setup guide, step 4).")
-    if mod not in enabled:
-        problems.append(f"In the Mods Manager, enable {mod}, then press Build.")
-    for off in OLD_MODS + (other,):
-        if off in enabled:
-            problems.append(f"In the Mods Manager, turn off {off}, then press Build.")
-    if play_as == "roxas" and ROXAS_COMPLETE not in enabled:
-        problems.append(f"Playing as Roxas: in the Mods Manager, enable {ROXAS_COMPLETE}, then press Build.")
-    if play_as == "sora" and ROXAS_COMPLETE in enabled:
-        problems.append(f"Playing as Sora: in the Mods Manager, turn off {ROXAS_COMPLETE}, then press Build.")
-    if os.path.isdir(source) and mod in enabled:
-        for f in MOD_FILES:
-            built, mine = os.path.join(mod_path, "kh2", f), os.path.join(source, f)
-            if os.path.exists(mine) and (not os.path.exists(built) or os.path.getsize(built) != os.path.getsize(mine)):
-                problems.append("The mods changed since the last build: in the Mods Manager, press Build.")
-                break
-    try:  # the mod list changed (switching Sora / Roxas) after the last build
-        built_at = os.path.getmtime(os.path.join(mod_path, "kh2", "patch-package-map.txt"))
-        if os.path.getmtime(os.path.join(openkh, "mods-KH2.txt")) > built_at + 1 and \
-                not any("press Build" in p for p in problems):
-            problems.append("The mod list changed since the last build: in the Mods Manager, press Build.")
-    except OSError:
-        pass
-    script = os.path.join(HERE, "lua", "kh2coop.lua")
-    target = os.path.join(documents(), GAME_DOCS, "scripts", "kh2", "kh2coop.lua")
-    try:
-        if not os.path.exists(target) or open(target, "rb").read() != open(script, "rb").read():
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            open(target, "wb").write(open(script, "rb").read())
-            notes.append(f"Installed the co-op game script ({target}).")
-    except OSError as e:
-        problems.append(f"Couldn't install the co-op game script to {target}: {e}")
-    return problems, notes, openkh
-
-
-def in_game(pid=None):
-    """True once a save is loaded: the party table (exe+0xABCFE8) holds Sora."""
-    try:
-        sys.path.insert(0, HERE)
-        from memory import GameMemory
-        m = GameMemory(GAME_EXE, pid=pid)
-        import struct
-        return bool(struct.unpack("<Q", m.read(m.base + 0xABCFE8, 8))[0])
+        subprocess.run([exe, "-m", "pip", "install", "--quiet", "pywebview"], creationflags=NO_WINDOW, timeout=600)
+        import webview  # noqa: F401
+        return True
     except Exception:
         return False
 
 
-def game_running(pid=None):
-    """True if the game (that process, if given) is running. (CSV output: the table format cuts names to 25
-    characters, so the full exe name never matched and this always said "not running".)"""
-    filt = f"PID eq {pid}" if pid else f"IMAGENAME eq {GAME_EXE}"
-    try:
-        out = subprocess.run(["tasklist", "/FI", filt, "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                             creationflags=NO_WINDOW).stdout
-    except OSError:
-        return True  # can't tell: let main.py say so
-    return f'"{GAME_EXE.lower()}"' in out.lower()
+def _classic():
+    subprocess.Popen([sys.executable, os.path.join(HERE, "launcher_classic.pyw")], cwd=HERE)
+    sys.exit(0)
 
 
-class Launcher:
-    def __init__(self, root):
+# --- launcher_classic.pyw, loaded as a module ---------------------------------------------------------------------
+_spec = importlib.util.spec_from_file_location("kh2launcher", os.path.join(HERE, "launcher_classic.pyw"))
+L = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(L)
+
+
+class Var:
+    """Stands in for tk.StringVar / tk.BooleanVar."""
+    def __init__(self, master=None, value=None):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+# (launcher_classic.pyw writes getattr(self, "local_mode", tk.BooleanVar()): no Tk root here, so tk must make these)
+L.tk = types.SimpleNamespace(StringVar=Var, BooleanVar=Var)
+
+
+class Widget:
+    """Stands in for the Tk widgets launcher_classic.pyw configures: remembers text / disabled / shown."""
+    def __init__(self, text="", disabled=False, shown=True):
+        self.text, self.disabled, self.shown = text, disabled, shown
+
+    def configure(self, text=None, state=None, disabled=None, **_):
+        if text is not None:
+            self.text = text
+        if state is not None:
+            self.disabled = state == "disabled"
+        if disabled is not None:
+            self.disabled = disabled
+
+    kh_configure = config = configure
+
+    def kh_set_disabled(self, d):
+        self.disabled = d
+
+    def cget(self, key):
+        return self.text if key == "text" else None
+
+    def pack(self, *_, **__):
+        self.shown = True
+
+    def pack_forget(self):
+        self.shown = False
+
+    def lift(self, *_):
+        pass
+
+    def as_dict(self):
+        return {"text": self.text, "disabled": self.disabled, "shown": self.shown}
+
+
+class Loop:
+    """Stands in for the Tk root: after() runs callbacks in order on one thread, as Tk's main loop did."""
+    def __init__(self):
+        self.q, self.n, self.cv, self.alive = [], itertools.count(), threading.Condition(), True
+        self.on_destroy = None
+
+    def after(self, ms, fn=None, *args):
+        with self.cv:
+            heapq.heappush(self.q, (time.time() + ms / 1000, next(self.n), fn, args))
+            self.cv.notify()
+
+    def run(self):
+        while self.alive:
+            with self.cv:
+                while self.alive and (not self.q or self.q[0][0] > time.time()):
+                    self.cv.wait(max(0.0, self.q[0][0] - time.time()) if self.q else None)
+                if not self.alive:
+                    return
+                _, _, fn, args = heapq.heappop(self.q)
+            try:
+                fn(*args)
+            except Exception as e:   # (Tk would print the traceback and keep going)
+                import traceback
+                traceback.print_exc()
+                try:
+                    app.write(f"Launcher error: {e}")
+                except Exception:
+                    pass
+
+    def destroy(self):
+        self.alive = False
+        with self.cv:
+            self.cv.notify()
+        if self.on_destroy:
+            self.on_destroy()
+
+    def update_idletasks(self):
+        pass
+
+    def clipboard_clear(self):
+        pass
+
+    def clipboard_append(self, _):
+        pass
+
+
+COLOR_NAME = {L.S_OK: "ok", L.S_WARN: "warn", L.S_INFO: "info", L.S_ERR: "err"}
+
+
+class WebLauncher(L.Launcher):
+    def __init__(self, root):   # (launcher_classic.pyw's __init__ builds the Tk window: this sets the same state instead)
         self.root = root
         self.proc = None
+        import queue
         self.lines = queue.Queue()
-        self.last_update = 0.0
-        self.updates = 0
-        self.connected_from = None
-        self.waiting_since = None  # Start pressed, waiting for a save to be loaded
-        self.openkh = None
-        self.settings = dict(DEFAULTS)
+        self.last_update, self.updates, self.connected_from = 0.0, 0, None
+        self.waiting_since, self.openkh = None, None
+        self.echo_proc, self.lobby, self.go_at = None, None, None
+        self.settings = dict(L.DEFAULTS)
         try:
-            self.settings.update(json.load(open(SETTINGS)))
+            import json
+            self.settings.update(json.load(open(L.SETTINGS)))
         except (OSError, ValueError):
             pass
-        root.title(f"KH2 Co-op  v{VERSION}")
-        root.configure(bg=BG)
-        root.geometry("740x480")
-        root.minsize(640, 400)
-        root.wm_attributes("-alpha", 0.95)
-        try:
-            icon_path = os.path.join(HERE, "icon.ico")
-            if os.path.exists(icon_path):
-                root.iconbitmap(icon_path)
-            else:
-                img = tk.PhotoImage(file=os.path.join(HERE, "icon.png"))
-                root.iconphoto(True, img)
-        except Exception:
-            pass
-        self._bg_tile = None
-        self._bg_cache = {}
-        try:
-            from PIL import Image
-            _p = os.path.join(HERE, "bg.png")
-            if os.path.exists(_p):
-                self._bg_tile = Image.open(_p).convert("RGB")
-        except Exception:
-            pass
-        self._setup_style()
-        self._build()
+        s = self.settings
+        self.play_as, self.role, self.address = Var(value=s["play_as"]), Var(value=s["role"]), Var(value=s["address"])
+        self.local_mode = Var(value=s.get("local_mode", False))
+        self._code_var = Var(value=s.get("address", ""))
+        self.lobby_me, self.lobby_peer, self.lobby_note = Var(value=""), Var(value=""), Var(value="")
+        self.name, self.run = Var(value=s["name"]), Var(value=s["run"])
+        self.share, self.adopt = Var(value=s["share"]), Var(value=s["adopt"])
+        self.enemy_sync, self.together = Var(value=s["enemy_sync"]), Var(value=s["travel_together"])
+        self.hud, self.check_updates = Var(value=s["hud"]), Var(value=s.get("check_updates", True))
+        self.status = Var(value="Ready to play")
+        self.status_color, self.note_color = "info", "info"
+        self.lobby_btn, self.ready_btn, self.leave_btn = Widget("Host lobby"), Widget("Ready", True), Widget("Leave", True)
+        self.start_btn, self.stop_btn, self.echo_btn = Widget("Play"), Widget("Stop", True), Widget("Echo test")
+        self._code_display, self._copy_btn = Widget(""), Widget("", shown=False)
+        self._update_lbl, self._update_banner = Widget(""), Widget(shown=False)
+        self.adopt_box, self._addr_row, self.address_entry = Widget(), Widget(), Widget()
+        self.log_lines, self.log_seq = [], 0
         self._sync_role()
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(200, self.tick)
-        if GITHUB_REPO and self.settings.get("check_updates", True):
+        if L.GITHUB_REPO and s.get("check_updates", True):
             threading.Thread(target=self._check_update, daemon=True).start()
 
-    # --- style -------------------------------------------------------------------------------------------
-    def _setup_style(self):
-        s = ttk.Style()
-        s.theme_use("clam")
-        s.configure(".", background=BG, foreground=FG, font=("Segoe UI", 9),
-                    troughcolor=BG, bordercolor=BORDER, focuscolor=GOLD, relief="flat")
-        s.configure("TFrame", background=BG)
-        s.configure("TLabel", background=BG, foreground=FG)
-        s.configure("Muted.TLabel", background=BG, foreground=FG2, font=("Segoe UI", 8))
-        s.configure("TLabelframe", background=BG, bordercolor=BORDER, padding=4)
-        s.configure("TLabelframe.Label", background=BG, foreground=GOLD, font=("Segoe UI", 8, "bold"))
-        s.configure("TButton", background=SURFACE, foreground=FG, bordercolor=BORDER,
-                    lightcolor=SURFACE, darkcolor=SURFACE, relief="flat", padding=(10, 4), focusthickness=0)
-        s.map("TButton",
-              background=[("active", BORDER), ("disabled", BG)],
-              foreground=[("active", GOLD_HI), ("disabled", FG2)],
-              bordercolor=[("active", GOLD)])
-        s.configure("Gold.TButton", background=GOLD, foreground=BG,
-                    font=("Segoe UI", 9, "bold"), padding=(12, 5), bordercolor=GOLD)
-        s.map("Gold.TButton",
-              background=[("active", GOLD_HI), ("pressed", GOLD), ("disabled", BORDER)],
-              foreground=[("disabled", FG2)],
-              bordercolor=[("active", GOLD_HI)])
-        s.configure("TCheckbutton", background=BG, foreground=FG, indicatorbackground=SURFACE,
-                    indicatorforeground=GOLD, focusthickness=0, focuscolor="")
-        s.map("TCheckbutton",
-              background=[("active", BG)],
-              indicatorbackground=[("selected", GOLD), ("!selected", SURFACE)])
-        s.configure("TRadiobutton", background=BG, foreground=FG, indicatorbackground=SURFACE,
-                    indicatorforeground=GOLD, focusthickness=0, focuscolor="")
-        s.map("TRadiobutton",
-              background=[("active", BG)],
-              indicatorbackground=[("selected", GOLD), ("!selected", SURFACE)])
-        s.configure("TEntry", fieldbackground=SURFACE, foreground=FG, bordercolor=BORDER,
-                    insertcolor=FG, selectbackground=GOLD, selectforeground=BG)
-        s.map("TEntry", bordercolor=[("focus", GOLD)])
-        s.configure("TScrollbar", background=SURFACE, troughcolor=BG, arrowcolor=FG2, bordercolor=BORDER)
-        s.map("TScrollbar", background=[("active", BORDER)])
+    # --- what the Tk version drew -------------------------------------------------------------------------------
+    def write(self, text):
+        for line in text.rstrip("\n").split("\n"):
+            self.log_seq += 1
+            self.log_lines.append((self.log_seq, line))
+        del self.log_lines[:-500]
 
-    # --- background image -------------------------------------------------------------------------------
-    def _panel_photo(self, w, h):
-        if not self._bg_tile or w < 2 or h < 2:
-            return None
-        key = (w, h)
-        if key in self._bg_cache:
-            return self._bg_cache[key]
-        from PIL import Image, ImageTk
-        tw, th = self._bg_tile.size
-        out = Image.new("RGB", (w, h))
-        for y in range(0, h, th):
-            for x in range(0, w, tw):
-                out.paste(self._bg_tile, (x, y))
-        dark = Image.new("RGB", (w, h), BG_TUPLE)
-        blended = Image.blend(out, dark, alpha=0.60)
-        photo = ImageTk.PhotoImage(blended)
-        if len(self._bg_cache) > 40:
-            self._bg_cache.clear()
-        self._bg_cache[key] = photo
-        return photo
+    def set_status(self, text, color=L.S_INFO):
+        self.status.set(text)
+        self.status_color = COLOR_NAME.get(color, "info")
 
-    def _set_canvas_bg(self, canvas, event):
-        if event.widget is not canvas or not self._bg_tile:
-            return
-        photo = self._panel_photo(event.width, event.height)
-        if photo:
-            canvas.delete("_bg")
-            canvas.create_image(0, 0, image=photo, anchor="nw", tags="_bg")
-            canvas.tag_lower("_bg")
-            canvas._bg_ref = photo  # prevent GC
-        if getattr(self, "_kb_canvas", None) is canvas:
-            cx = event.width // 2
-            if self._kb_item:
-                canvas.coords(self._kb_item, cx, 50)
-            if self._title_item:
-                canvas.coords(self._title_item, cx, 97)
-
-    # --- window -----------------------------------------------------------------------------------------
-    def _build(self):
-        # Header
-        hdr = tk.Canvas(self.root, height=112, bg=BG, highlightthickness=0)
-        hdr.pack(fill="x")
-        hdr.bind("<Configure>", lambda e, c=hdr: self._set_canvas_bg(c, e))
-        hdr.create_rectangle(0, 0, 9999, 3, fill=GOLD, outline="")
-        self._crown_photo    = None
-        self._keyblade_photo = None
-        self._title_photo    = None
-        try:
-            from PIL import Image, ImageTk, ImageDraw, ImageFont
-            import numpy as np, urllib.request
-            _cp = os.path.join(HERE, "crown_bronze.png")
-            if os.path.exists(_cp):
-                _ci = Image.open(_cp).convert("RGBA").resize((62, 62), Image.LANCZOS)
-                _arr = np.array(_ci)
-                _arr[:, :, 3] = np.where(_arr[:, :, 3] > 80, 255, 0)
-                self._crown_photo = ImageTk.PhotoImage(Image.fromarray(_arr))
-            _kp = os.path.join(HERE, "keyblade_tbo.png")
-            if os.path.exists(_kp):
-                _ki = Image.open(_kp).convert("RGBA")
-                _kh = 82
-                _kw = int(_ki.width * _kh / _ki.height)
-                _ki = _ki.resize((_kw, _kh), Image.LANCZOS)
-                self._keyblade_photo = ImageTk.PhotoImage(_ki)
-            # Kingdom Hearts font from DaFont
-            _fp = os.path.join(HERE, "title_font.ttf")
-            if not os.path.exists(_fp):
-                import zipfile, io
-                _req = urllib.request.Request(
-                    "https://dl.dafont.com/dl/?f=kingdom_hearts",
-                    headers={"User-Agent": "Mozilla/5.0"})
-                _zdata = urllib.request.urlopen(_req, timeout=10).read()
-                with zipfile.ZipFile(io.BytesIO(_zdata)) as _zf:
-                    for _name in _zf.namelist():
-                        if _name.lower().endswith(".ttf"):
-                            with open(_fp, "wb") as _out:
-                                _out.write(_zf.read(_name))
-                            break
-            _fnt = ImageFont.truetype(_fp, 56)
-            _txt = "2B1 Launcher"
-            # measure text (compatible with old and new Pillow)
-            try:
-                _bb = _fnt.getbbox(_txt)
-                tw, th, ox, oy = _bb[2]-_bb[0], _bb[3]-_bb[1], _bb[0], _bb[1]
-            except AttributeError:
-                tw, th = _fnt.getsize(_txt)
-                ox, oy = 0, 0
-            pad = 6
-            _ti = Image.new("RGBA", (tw + pad*2, th + pad*2), (0, 0, 0, 0))
-            _td = ImageDraw.Draw(_ti)
-            _gc = (200, 146, 42, 60)
-            for _dx, _dy in [(-2,0),(2,0),(0,-2),(0,2),(-1,-1),(1,-1),(-1,1),(1,1)]:
-                _td.text((pad+_dx-ox, pad+_dy-oy), _txt, font=_fnt, fill=_gc)
-            _td.text((pad-ox, pad-oy), _txt, font=_fnt, fill=(200, 146, 42, 255))
-            self._title_photo = ImageTk.PhotoImage(_ti)
-        except Exception:
-            pass
-        if self._crown_photo:
-            hdr.create_image(12, 44, image=self._crown_photo, anchor="w")
-        else:
-            hdr.create_text(16, 44, text="\u265b", font=("Segoe UI", 20, "bold"), fill=GOLD, anchor="w")
-        self._kb_item    = None
-        self._title_item = None
-        self._kb_canvas  = None
-        if self._keyblade_photo:
-            self._kb_item   = hdr.create_image(370, 50, image=self._keyblade_photo, anchor="center")
-        if self._title_photo:
-            self._title_item = hdr.create_image(370, 97, image=self._title_photo, anchor="center")
-        else:
-            self._title_item = hdr.create_text(370, 97, text="2B1 Launcher",
-                                               font=("Segoe UI", 14, "bold"), fill=GOLD, anchor="center")
-        self._kb_canvas = hdr
-        hdr.create_line(0, 111, 9999, 111, fill=BORDER)
-
-        # Update banner (hidden until needed)
-        self._update_banner = tk.Frame(self.root, bg="#141008", highlightthickness=1,
-                                       highlightbackground=GOLD)
-        self._update_lbl = tk.Label(self._update_banner, text="", bg="#141008", fg=GOLD_HI,
-                                    font=("Segoe UI", 9), anchor="w")
-        self._update_lbl.pack(side="left", padx=10, pady=4)
-        tk.Button(self._update_banner, text="Install", bg=GOLD, fg=BG,
-                  font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=8, pady=2,
-                  activebackground=GOLD_HI, command=self.do_update).pack(side="right", padx=8, pady=3)
-
-        # Middle: sidebar + content
-        mid = tk.Frame(self.root, bg=BG)
-        mid.pack(fill="both", expand=True)
-
-        self._sidebar = tk.Canvas(mid, width=220, bg=BG, highlightthickness=0)
-        self._sidebar.pack(side="left", fill="y")
-        self._sidebar.bind("<Configure>", lambda e, c=self._sidebar: self._set_canvas_bg(c, e))
-        tk.Frame(mid, width=1, bg=BORDER).pack(side="left", fill="y")
-        self._content = tk.Canvas(mid, bg=BG, highlightthickness=0)
-        self._content.pack(side="left", fill="both", expand=True)
-        self._content.bind("<Configure>", lambda e, c=self._content: self._set_canvas_bg(c, e))
-
-        self._pages = {}
-        self._nav_items = {}
-        self._current_page = ""
-        for name in ("play", "options", "log"):
-            cv = tk.Canvas(self._content, bg=BG, highlightthickness=0)
-            cv.bind("<Configure>", lambda e, c=cv: self._set_canvas_bg(c, e))
-            self._pages[name] = cv
-
-        self._build_play(self._pages["play"])
-        self._build_options(self._pages["options"])
-        self._build_log(self._pages["log"])
-        self._build_sidebar()
-        self._show_page("play")
-
-        # Footer
-        tk.Frame(self.root, height=1, bg=BORDER).pack(fill="x")
-        _foot_cv = tk.Canvas(self.root, height=50, bg=BG, highlightthickness=0)
-        _foot_cv.pack(fill="x")
-        _foot_cv.bind("<Configure>", lambda e, c=_foot_cv: self._set_canvas_bg(c, e))
-        foot = tk.Frame(_foot_cv, bg=BG)
-        foot.place(x=4, y=4, relwidth=1.0, relheight=1.0, width=-8, height=-8)
-
-        self.start_btn = ttk.Button(foot, text="\u25b6  Start", command=self.start,
-                                    style="Gold.TButton")
-        self.start_btn.pack(side="left", padx=(8, 4), pady=6)
-        self.stop_btn = ttk.Button(foot, text="\u25a0  Stop", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=4, pady=6)
-        self.echo_btn = ttk.Button(foot, text="Echo test", command=self.echo_test)
-        self.echo_btn.pack(side="left", padx=4, pady=6)
-        ttk.Label(foot, text="STATUS", style="Muted.TLabel",
-                  font=("Segoe UI", 7, "bold")).pack(side="left", padx=(16, 0), pady=6)
-        self.status = tk.StringVar(value="Not running")
-        self.status_label = tk.Label(foot, textvariable=self.status,
-                                     font=("Segoe UI", 9, "bold"), anchor="w", bg=BG, fg=FG2)
-        self.status_label.pack(side="left", padx=6, pady=6, fill="x", expand=True)
-        ttk.Button(foot, text="Remove patches", command=self.unpatch).pack(
-            side="right", padx=8, pady=6)
-        ttk.Button(foot, text="Game folder...", command=self.pick_game).pack(
-            side="right", padx=4, pady=6)
-        ttk.Button(foot, text="Mods Manager", command=self.open_mods_manager).pack(
-            side="right", padx=4, pady=6)
-
-    def _build_sidebar(self):
-        for i, (key, label) in enumerate([("play", "Play"), ("options", "Options"), ("log", "Log")]):
-            y = 14 + i * 52
-            self._nav_items[key] = self._draw_nav_item(key, label, y)
-
-    @staticmethod
-    def _rr(x1, y1, x2, y2, r=10):
-        return [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r,
-                x2,y2-r, x2,y2, x2-r,y2, x1+r,y2,
-                x1,y2, x1,y2-r, x1,y1+r, x1,y1]
-
-    def _draw_nav_item(self, key, label, y):
-        c = self._sidebar
-        x1, x2, y1, y2, r = 6, 214, y, y + 42, 10
-        cx = (y1 + y2) // 2
-
-        glow_o = c.create_polygon(self._rr(x1-4,y1-4,x2+4,y2+4,r+4),
-                                   smooth=True, fill="", outline="#003a55", width=5, state="hidden")
-        glow_m = c.create_polygon(self._rr(x1-1,y1-1,x2+1,y2+1,r+1),
-                                   smooth=True, fill="", outline="#0094b8", width=2, state="hidden")
-        btn    = c.create_polygon(self._rr(x1,y1,x2,y2,r),
-                                   smooth=True, fill="#07090f", outline="#1e2840", width=1)
-        txt    = c.create_text(x1+18, cx, text=label,
-                               font=("Segoe UI", 10, "bold"), fill=FG2, anchor="w")
-
-        def on_enter(e, go=glow_o, gm=glow_m, b=btn, t=txt):
-            c.itemconfig(go, state="normal")
-            c.itemconfig(gm, state="normal")
-            c.itemconfig(b, outline="#00c8e8", fill="#0a1830")
-            c.itemconfig(t, fill="#e0f8ff")
-
-        def on_leave(e, go=glow_o, gm=glow_m, b=btn, t=txt, k=key):
-            active = self._current_page == k
-            c.itemconfig(go, state="normal" if active else "hidden")
-            c.itemconfig(gm, state="normal" if active else "hidden")
-            c.itemconfig(b, outline="#00c8e8" if active else "#1e2840",
-                          fill="#0a1830"      if active else "#07090f")
-            c.itemconfig(t, fill=GOLD if active else FG2)
-
-        for item in (glow_o, glow_m, btn, txt):
-            c.tag_bind(item, "<Button-1>", lambda e, k=key: self._show_page(k))
-            c.tag_bind(item, "<Enter>", on_enter)
-            c.tag_bind(item, "<Leave>", on_leave)
-
-        return glow_o, glow_m, btn, txt
-
-    def _show_page(self, name):
-        for page in self._pages.values():
-            page.place_forget()
-        self._pages[name].place(x=0, y=0, relwidth=1.0, relheight=1.0)
-        for key, (glow_o, glow_m, btn, txt) in self._nav_items.items():
-            active = (key == name)
-            self._sidebar.itemconfig(glow_o, state="normal" if active else "hidden")
-            self._sidebar.itemconfig(glow_m, state="normal" if active else "hidden")
-            self._sidebar.itemconfig(btn, outline="#00c8e8" if active else "#1e2840",
-                                      fill="#0a1830"       if active else "#07090f")
-            self._sidebar.itemconfig(txt, fill=GOLD if active else FG2)
-        self._current_page = name
-
-    def _kh_card(self, parent, title, side=None, expand=False, padx=0, pady=0):
-        """Styled section card with gold top line. Returns inner content Frame."""
-        CARD = "#0a0d18"
-        outer = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground="#1e2848")
-        pk = {"fill": "both" if expand else "x", "padx": padx, "pady": pady}
-        if side:
-            pk["side"] = side
-            if expand:
-                pk["expand"] = True
-        outer.pack(**pk)
-        tk.Frame(outer, height=2, bg=GOLD).pack(fill="x")
-        hdr = tk.Frame(outer, bg=CARD)
-        hdr.pack(fill="x", padx=10, pady=(5, 0))
-        tk.Label(hdr, text=title.upper(), bg=CARD, fg=GOLD,
-                 font=("Segoe UI", 7, "bold")).pack(side="left")
-        inner = tk.Frame(outer, bg=CARD)
-        inner.pack(fill="both", expand=True, padx=8, pady=(2, 8))
-        return inner
-
-    def _kh_section_hdr(self, parent, text, top_pad=6):
-        if top_pad:
-            tk.Frame(parent, height=top_pad, bg=BG).pack(fill="x")
-        row = tk.Canvas(parent, height=20, bg=BG, highlightthickness=0)
-        row.pack(fill="x")
-        row.create_text(2, 10, text=text.upper(), font=("Segoe UI", 7, "bold"), fill=GOLD, anchor="w")
-        row.bind("<Configure>", lambda e, r=row: (r.delete("_ln"),
-                 r.create_line(0, 19, e.width, 19, fill=BORDER, tags="_ln")))
-
-    def _kh_opt(self, parent, text, value, var, peers, cmd=None, side=None, width=None, bg=None):
-        """Slim elegant option row — no box, left gold bar + diamond on select."""
-        h = 30
-        kw = {"height": h, "bg": bg or BG, "highlightthickness": 0}
-        if width:
-            kw["width"] = width
-        c = tk.Canvas(parent, **kw)
-        if side:
-            c.pack(side=side, padx=(0, 0), pady=(0, 2))
-        else:
-            c.pack(fill="x", pady=(0, 2))
-        peers.append(c)
-
-        def _draw(hover=False):
-            w = c.winfo_width()
-            if w < 4:
-                return
-            c.delete("all")
-            active = var.get() == value
-            mid = h // 2
-            if active:
-                c.create_rectangle(0, 4, 3, h-4, fill=GOLD, outline="")
-                c.create_text(11, mid, text="◆", font=("Segoe UI", 6), fill=GOLD, anchor="w")
-                c.create_text(22, mid, text=text, font=("Segoe UI", 9, "bold"), fill=FG, anchor="w")
-            elif hover:
-                c.create_rectangle(0, 4, 2, h-4, fill=FG2, outline="")
-                c.create_text(11, mid, text="◇", font=("Segoe UI", 6), fill=FG2, anchor="w")
-                c.create_text(22, mid, text=text, font=("Segoe UI", 9), fill="#b8b4a4", anchor="w")
-            else:
-                c.create_text(11, mid, text="◇", font=("Segoe UI", 6), fill="#2a2c3a", anchor="w")
-                c.create_text(22, mid, text=text, font=("Segoe UI", 9), fill=FG2, anchor="w")
-
-        c._draw = _draw
-
-        def _click(e):
-            var.set(value)
-            for p in peers:
-                if hasattr(p, "_draw"):
-                    p._draw()
-            if cmd:
-                cmd()
-
-        c.bind("<Configure>", lambda e: _draw())
-        c.bind("<Button-1>", _click)
-        c.bind("<Enter>",    lambda e: _draw(hover=True))
-        c.bind("<Leave>",    lambda e: _draw(hover=False))
-        return c
-
-    def _kh_toggle(self, parent, text, value, var, peers, cmd=None, side=None, width=None):
-        h = 52
-        kw = {"height": h, "bg": BG, "highlightthickness": 0}
-        if width:
-            kw["width"] = width
-        c = tk.Canvas(parent, **kw)
-        if side:
-            c.pack(side=side, padx=(0, 4), pady=(0, 3))
-        else:
-            c.pack(fill="x", pady=(0, 3))
-        peers.append(c)
-
-        def _draw(hover=False):
-            w = c.winfo_width()
-            if w < 4:
-                return
-            c.delete("all")
-            active = var.get() == value
-            x1, x2, y1, y2, r = 1, w-2, 1, h-2, 9
-            c.create_polygon(self._rr(x1,y1,x2,y2,r),
-                             smooth=True,
-                             fill="#0e1420" if active else ("#0a0e18" if hover else "#07090f"),
-                             outline=GOLD if active else ("#2a3858" if hover else "#1e2840"), width=1)
-            c.create_text(16, h//2, text=text,
-                          font=("Segoe UI", 9, "bold") if active else ("Segoe UI", 9),
-                          fill=FG if active else (FG if hover else FG2),
-                          anchor="w")
-
-        c._draw = _draw
-
-        def _click(e):
-            var.set(value)
-            for p in peers:
-                if hasattr(p, "_draw"):
-                    p._draw()
-            if cmd:
-                cmd()
-
-        c.bind("<Configure>", lambda e: _draw())
-        c.bind("<Button-1>", _click)
-        c.bind("<Enter>",    lambda e: _draw(hover=True))
-        c.bind("<Leave>",    lambda e: _draw(hover=False))
-        return c
-
-    def _kh_action_btn(self, parent, text, cmd, style="normal", width=None, side=None, bg=None):
-        h = 46
-        kw = {"height": h, "bg": bg or BG, "highlightthickness": 0}
-        if width:
-            kw["width"] = width
-        c = tk.Canvas(parent, **kw)
-        pk = {}
-        if side:
-            pk["side"] = side
-            pk["padx"] = (0, 5)
-        else:
-            pk["fill"] = "x"
-        c.pack(**pk)
-        c._text = text
-        c._style = style
-        c._disabled = False
-
-        def _draw(hover=False):
-            w = c.winfo_width()
-            if w < 4:
-                return
-            c.delete("all")
-            is_gold = c._style == "gold"
-            x1, x2, y1, y2, r = 1, w-2, 1, h-2, 8
-            if c._disabled:
-                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
-                                 fill="#050709", outline="#0d1428", width=1)
-                c.create_text(w//2, h//2, text=c._text, font=("Segoe UI", 9, "bold"),
-                              fill=FG2, anchor="center")
-                return
-            if hover:
-                gc = "#504010" if is_gold else "#003a55"
-                mc = "#a07020" if is_gold else "#0094b8"
-                c.create_polygon(self._rr(x1-4,y1-4,x2+4,y2+4,r+4),
-                                 smooth=True, fill="", outline=gc, width=6)
-                c.create_polygon(self._rr(x1-1,y1-1,x2+1,y2+1,r+1),
-                                 smooth=True, fill="", outline=mc, width=2)
-            c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
-                             fill="#0a1830" if hover else "#07090f",
-                             outline=(GOLD_HI if is_gold else "#00c8e8") if hover
-                                     else (GOLD if is_gold else "#1e2840"),
-                             width=1)
-            c.create_text(w//2, h//2, text=c._text, font=("Segoe UI", 9, "bold"),
-                          fill=(GOLD_HI if hover else GOLD) if is_gold
-                               else ("#e0f8ff" if hover else FG),
-                          anchor="center")
-
-        def kh_configure(disabled=None, text=None, style=None):
-            if disabled is not None:
-                c._disabled = disabled
-            if text is not None:
-                c._text = text
-            if style is not None:
-                c._style = style
-            _draw()
-
-        c.kh_configure = kh_configure
-        c.bind("<Configure>", lambda e: _draw())
-        c.bind("<Enter>",     lambda e: not c._disabled and _draw(hover=True))
-        c.bind("<Leave>",     lambda e: _draw())
-        c.bind("<Button-1>",  lambda e: not c._disabled and cmd())
-        return c
-
-    def _build_play(self, p):
-        self.play_as    = tk.StringVar(value=self.settings["play_as"])
-        self.role       = tk.StringVar(value=self.settings["role"])
-        self.address    = tk.StringVar(value=self.settings["address"])
-        self.local_mode = tk.BooleanVar(value=self.settings.get("local_mode", False))
-
-        # Fixed-width content block — does not stretch to fill the window
-        w = tk.Frame(p, bg=BG)
-        w.pack(anchor="nw", padx=20, pady=20)
-        tk.Frame(w, width=760, height=1, bg=BG).pack()  # invisible spacer forces width
-
-        def sec_lbl(text):
-            tk.Label(w, text=text, bg=BG, fg=GOLD,
-                     font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=4, pady=(6, 3))
-
-        def divider():
-            tk.Frame(w, height=1, bg=BORDER).pack(fill="x")
-
-        # ── I PLAY AS ───────────────────────────────────────────────────────
-        divider()
-        sec_lbl("I PLAY AS")
-        top_pa = tk.Frame(w, bg=BG)
-        top_pa.pack(fill="x")
-        top_pa.columnconfigure(0, weight=1)
-        top_pa.columnconfigure(1, weight=1)
-        pa_peers = []
-        pa_l = tk.Frame(top_pa, bg=BG)
-        pa_l.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-        pa_r = tk.Frame(top_pa, bg=BG)
-        pa_r.grid(row=0, column=1, sticky="nsew")
-        self._kh_toggle(pa_l, "Sora", "sora", self.play_as, pa_peers)
-        self._kh_toggle(pa_r, "Roxas  (Roxas Complete on)", "roxas", self.play_as, pa_peers)
-
-        # ── CONNECTION ──────────────────────────────────────────────────────
-        divider()
-        sec_lbl("CONNECTION")
-        top_cn = tk.Frame(w, bg=BG)
-        top_cn.pack(fill="x")
-        top_cn.columnconfigure(0, weight=1)
-        top_cn.columnconfigure(1, weight=1)
-        cn_peers = []
-        cn_l = tk.Frame(top_cn, bg=BG)
-        cn_l.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-        cn_r = tk.Frame(top_cn, bg=BG)
-        cn_r.grid(row=0, column=1, sticky="nsew")
-        self._kh_toggle(cn_l, "Host  (my game runs the enemies)", "host",
-                        self.role, cn_peers, self._sync_role)
-        self._kh_toggle(cn_r, "Join a friend", "join",
-                        self.role, cn_peers, self._sync_role)
-        self._local_check = self._kh_check(
-            w, "Same PC  (two launcher windows on this computer — no internet needed)",
-            self.local_mode, self._sync_role)
-
-        self._addr_row = tk.Frame(w, bg=BG)
-        self._addr_row.pack(anchor="w", pady=(5, 0))
-        if RELAY_URL:
-            self._code_var = tk.StringVar(value=self.settings.get("address", ""))
-            tk.Label(self._addr_row, text="Lobby code:", bg=BG, fg=FG2,
-                     font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
-            self.address_entry = ttk.Entry(self._addr_row, textvariable=self._code_var,
-                                           width=7, font=("Segoe UI", 11, "bold"))
-            self.address_entry.pack(side="left", padx=(6, 0))
-        else:
-            tk.Label(self._addr_row, text="Friend's address:", bg=BG, fg=FG2,
-                     font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
-            self.address_entry = ttk.Entry(self._addr_row, textvariable=self.address, width=18)
-            self.address_entry.pack(side="left", padx=(6, 0))
-
-        # ── LOBBY ───────────────────────────────────────────────────────────
-        divider()
-        self.lobby_me   = tk.StringVar(value="")
-        self.lobby_peer = tk.StringVar(value="")
-        self.lobby_note = tk.StringVar(value="")
-        # Big code display (relay mode: host shows their code here)
-        if RELAY_URL:
-            _code_row = tk.Frame(w, bg=BG)
-            _code_row.pack(anchor="w", padx=4)
-            self._code_display = tk.Label(_code_row, text="", bg=BG, fg=GOLD,
-                                          font=("Segoe UI", 28, "bold"), anchor="w")
-            self._code_display.pack(side="left")
-            self._copy_btn = tk.Label(_code_row, text="⧉", bg=BG, fg=FG2,
-                                      font=("Segoe UI", 15), cursor="hand2")
-            self._copy_btn.bind("<Button-1>", self._copy_code)
-            self._copy_btn.bind("<Enter>", lambda e: self._copy_btn.configure(fg=GOLD_HI))
-            self._copy_btn.bind("<Leave>", lambda e: self._copy_btn.configure(fg=FG2))
-        else:
-            self._code_display = tk.Label(w, text="", bg=BG, fg=GOLD,
-                                          font=("Segoe UI", 28, "bold"), anchor="w")
-        ttk.Label(w, textvariable=self.lobby_me,   style="Muted.TLabel").pack(anchor="w", padx=4, pady=(4, 0))
-        ttk.Label(w, textvariable=self.lobby_peer, style="Muted.TLabel").pack(anchor="w", padx=4)
-        self.lobby_note_label = tk.Label(w, textvariable=self.lobby_note,
-                                         font=("Segoe UI", 9, "bold"), anchor="w", bg=BG, fg=S_INFO)
-        self.lobby_note_label.pack(fill="x", padx=4, pady=(2, 4))
-
-        brow = tk.Frame(w, bg=BG)
-        brow.pack(anchor="w")
-        lbl0 = "Host lobby" if self.role.get() == "host" else "Join lobby"
-        self.lobby_btn = self._kh_action_btn(brow, lbl0, self.open_lobby,
-                                              width=130, side="left")
-        self.ready_btn = self._kh_action_btn(brow, "Ready", self.toggle_ready,
-                                              style="gold", width=110, side="left")
-        self.leave_btn = self._kh_action_btn(brow, "Leave", self.leave_lobby,
-                                              width=90, side="left")
-        self.ready_btn.kh_configure(disabled=True)
-        self.leave_btn.kh_configure(disabled=True)
-
-    def _kh_check(self, parent, text, var, cmd=None):
-        """Single on/off KH-style toggle for a BooleanVar."""
-        h = 52
-        c = tk.Canvas(parent, height=h, bg=BG, highlightthickness=0)
-        c.pack(fill="x", pady=(0, 3))
-        c._disabled = False
-
-        def _draw(hover=False):
-            cw = c.winfo_width()
-            if cw < 4:
-                return
-            c.delete("all")
-            active = var.get()
-            x1, x2, y1, y2, r = 1, cw-2, 1, h-2, 9
-            if c._disabled:
-                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
-                                 fill="#050709", outline="#0d1428", width=1)
-                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9),
-                              fill=FG2, anchor="center")
-                return
-            if active:
-                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
-                                 fill="#0e1420", outline=GOLD, width=1)
-                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9, "bold"),
-                              fill=FG, anchor="center")
-            elif hover:
-                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
-                                 fill="#0a0e18", outline="#2a3858", width=1)
-                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9),
-                              fill=FG, anchor="center")
-            else:
-                c.create_polygon(self._rr(x1,y1,x2,y2,r), smooth=True,
-                                 fill="#07090f", outline="#1e2840", width=1)
-                c.create_text(cw//2, h//2, text=text, font=("Segoe UI", 9),
-                              fill=FG2, anchor="center")
-
-        def _click(e):
-            if c._disabled:
-                return
-            var.set(not var.get())
-            _draw()
-            if cmd:
-                cmd()
-
-        def kh_set_disabled(state):
-            c._disabled = state
-            _draw()
-
-        c.kh_set_disabled = kh_set_disabled
-        c.bind("<Configure>", lambda e: _draw())
-        c.bind("<Button-1>", _click)
-        c.bind("<Enter>",    lambda e: _draw(hover=True))
-        c.bind("<Leave>",    lambda e: _draw(hover=False))
-        return c
-
-    def _build_options(self, p):
-        self.name = tk.StringVar(value=self.settings["name"])
-        self.run  = tk.StringVar(value=self.settings["run"])
-        self.share        = tk.BooleanVar(value=self.settings["share"])
-        self.adopt        = tk.BooleanVar(value=self.settings["adopt"])
-        self.enemy_sync   = tk.BooleanVar(value=self.settings["enemy_sync"])
-        self.together     = tk.BooleanVar(value=self.settings["travel_together"])
-        self.hud          = tk.BooleanVar(value=self.settings["hud"])
-        self.check_updates = tk.BooleanVar(value=self.settings.get("check_updates", True))
-
-        w = tk.Frame(p, bg=BG)
-        w.pack(anchor="nw", padx=20, pady=20)
-        tk.Frame(w, width=760, height=1, bg=BG).pack()
-
-        def sec_lbl(text):
-            tk.Label(w, text=text, bg=BG, fg=GOLD,
-                     font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=4, pady=(6, 3))
-
-        def divider():
-            tk.Frame(w, height=1, bg=BORDER).pack(fill="x")
-
-        # ── SESSION ─────────────────────────────────────────────────────────
-        divider()
-        sec_lbl("SESSION")
-        nrow = tk.Frame(w, bg=BG)
-        nrow.pack(anchor="w", pady=(0, 6))
-        tk.Label(nrow, text="My name:", bg=BG, fg=FG2,
-                 font=("Segoe UI", 9)).pack(side="left", padx=(4, 0))
-        ttk.Entry(nrow, textvariable=self.name, width=16).pack(side="left", padx=8)
-
-        run_peers = []
-        run_row = tk.Frame(w, bg=BG)
-        run_row.pack(fill="x")
-        run_row.columnconfigure(0, weight=1)
-        run_row.columnconfigure(1, weight=1)
-        rn_l = tk.Frame(run_row, bg=BG)
-        rn_l.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-        rn_r = tk.Frame(run_row, bg=BG)
-        rn_r.grid(row=0, column=1, sticky="nsew")
-        self._kh_toggle(rn_l, "New game", "new", self.run, run_peers, self._lobby_changed)
-        self._kh_toggle(rn_r, "Our saves", "continue", self.run, run_peers, self._lobby_changed)
-
-        # ── PROGRESS ────────────────────────────────────────────────────────
-        divider()
-        sec_lbl("PROGRESS")
-        self._kh_check(w, "Share progress  (story, chests, munny, items)",
-                       self.share, self._sync_role)
-        self.adopt_box = self._kh_check(
-            w, "Start from the host's progress  (replaces mine in memory)", self.adopt)
-        self._kh_check(w, "Share enemies  (the host's enemies drive the other player's)",
-                       self.enemy_sync)
-
-        # ── GAMEPLAY ────────────────────────────────────────────────────────
-        divider()
-        sec_lbl("GAMEPLAY")
-        self._kh_check(w, "Always travel together  (instead of F6 to meet up)", self.together)
-        self._kh_check(w, "Show the other player's HP gauge on my HUD", self.hud)
-
-        # ── APP ─────────────────────────────────────────────────────────────
-        divider()
-        sec_lbl("APP")
-        self._kh_check(w, "Check for updates on startup", self.check_updates)
-
-    def _build_log(self, p):
-        logf = ttk.Frame(p)
-        logf.pack(fill="both", expand=True)
-        self.log = tk.Text(logf, wrap="word", font=("Consolas", 8), state="disabled",
-                           bg=LOG_BG, fg=LOG_FG, insertbackground=FG, relief="flat",
-                           selectbackground=GOLD, selectforeground=BG, padx=6, pady=4,
-                           highlightthickness=1, highlightbackground=BORDER)
-        scroll = ttk.Scrollbar(logf, command=self.log.yview)
-        self.log.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.log.pack(side="left", fill="both", expand=True)
+    def set_lobby_note(self, text, color=L.S_INFO):
+        self.lobby_note.set(text)
+        self.note_color = COLOR_NAME.get(color, "info")
 
     def _sync_role(self):
         joining = self.role.get() == "join"
-        local   = getattr(self, "local_mode", tk.BooleanVar()).get()
-        if local:
-            # Local mode: no code or address needed — always loopback
-            self._addr_row.pack_forget()
-        elif RELAY_URL:
-            # P2P mode: code entry only shown for joiner
-            if joining:
-                self._addr_row.pack(anchor="w", pady=(5, 0))
-            else:
-                self._addr_row.pack_forget()
-            self.address_entry.configure(state="normal")
-        else:
-            self.address_entry.configure(state="normal" if joining else "disabled")
-        self.adopt_box.kh_set_disabled(not (joining and self.share.get()))
-        if hasattr(self, "lobby_btn"):
-            self.lobby_btn.kh_configure(text="Join lobby" if joining else "Host lobby")
-
-    def write(self, text):
-        self.log.configure(state="normal")
-        self.log.insert("end", text.rstrip("\n") + "\n")
-        if int(self.log.index("end-1c").split(".")[0]) > 400:
-            self.log.delete("1.0", "100.0")
-        self.log.see("end")
-        self.log.configure(state="disabled")
-
-    def set_status(self, text, color=S_INFO):
-        self.status.set(text)
-        self.status_label.configure(fg=color)
-
-    # --- auto-update --------------------------------------------------------------------------------------
-    def _check_update(self):
-        try:
-            import urllib.request
-            url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-            req = urllib.request.Request(url, headers={"User-Agent": "kh2coop-launcher"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                data = json.loads(r.read())
-            tag = data.get("tag_name", "")
-            try:
-                local = open(os.path.join(HERE, "version.txt"), encoding="utf-8").read().strip()
-            except OSError:
-                local = ""
-            if tag and tag != local:
-                asset = next((a for a in data.get("assets", []) if a["name"].endswith(".zip")), None)
-                dl_url = asset["browser_download_url"] if asset else None
-                self._update_info = (tag, dl_url)
-                self.root.after(0, self._show_update_banner)
-        except Exception:
-            pass
-
-    def _show_update_banner(self):
-        tag, dl_url = getattr(self, "_update_info", (None, None))
-        if not tag:
-            return
-        self._update_lbl.configure(text=f"  \u2726 Update available: {tag}  \u2014  click Install to download")
-        self._update_banner.pack(fill="x", padx=0, pady=0)
-        # Move banner to just below the header (it was created but not packed)
-        self._update_banner.lift()
-
-    def do_update(self):
-        tag, dl_url = getattr(self, "_update_info", (None, None))
-        if not tag:
-            return
-        if not dl_url:
-            self.write(f"Update {tag}: no .zip asset found in the GitHub release")
-            return
-        self._update_lbl.configure(text=f"  Downloading {tag}...")
-        self.root.update_idletasks()
-        threading.Thread(target=self._download_update, args=(tag, dl_url), daemon=True).start()
-
-    def _download_update(self, tag, url):
-        import tempfile, zipfile, urllib.request
-        try:
-            tmp = tempfile.mktemp(suffix=".zip")
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Downloading {tag}..."))
-            urllib.request.urlretrieve(url, tmp)
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Installing {tag}..."))
-            norm_here = os.path.normpath(HERE)
-            with zipfile.ZipFile(tmp, "r") as z:
-                members = z.namelist()
-                # Strip a single top-level folder prefix if all files share one (common release layout)
-                prefix = ""
-                tops = {m.split("/")[0] for m in members if "/" in m}
-                if len(tops) == 1 and all(m.startswith(next(iter(tops)) + "/") for m in members if m != next(iter(tops)) + "/"):
-                    prefix = next(iter(tops)) + "/"
-                for member in members:
-                    rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
-                    if not rel:
-                        continue
-                    dest = os.path.normpath(os.path.join(HERE, rel))
-                    if not dest.startswith(norm_here):
-                        continue  # path traversal guard
-                    if member.endswith("/"):
-                        os.makedirs(dest, exist_ok=True)
-                    else:
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        with z.open(member) as src, open(dest, "wb") as dst:
-                            shutil.copyfileobj(src, dst)
-            os.remove(tmp)
-            open(os.path.join(HERE, "version.txt"), "w", encoding="utf-8").write(tag)
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Rebuilding OpenKH mod files..."))
-            note = self._post_install_rebuild()
-            done = f"  \u2713 Updated to {tag} \u2014 {note}" if note else f"  \u2713 Updated to {tag} \u2014 restart the launcher"
-            self.root.after(0, lambda t=done: self._update_lbl.configure(text=t))
-        except Exception as e:
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Update failed: {e}"))
-
-    def _post_install_rebuild(self):
-        """Rebuild both kh2coop OpenKH mod variants then trigger a silent Mods Manager build.
-        Returns None on full success, or a short string to show in the update banner."""
-        py = python_exe()
-        game_dir = find_game_dir(self.settings.get("game_dir", ""))
-        if not game_dir:
-            return "press Build in the Mods Manager, then restart"
-        _, _, openkh = check_setup(game_dir, self.settings.get("play_as", "sora"))
-        if not openkh:
-            return "press Build in the Mods Manager, then restart"
-        # Rebuild both Sora and Roxas variants so either character works after update
-        for extra in ([], ["--sora"]):
-            try:
-                r = subprocess.run([py, os.path.join(HERE, "make_v2_mod.py"), openkh] + extra,
-                                   cwd=HERE, capture_output=True, text=True,
-                                   creationflags=NO_WINDOW, timeout=60)
-                if r.returncode != 0:
-                    return "press Build in the Mods Manager, then restart"
-            except Exception:
-                return "press Build in the Mods Manager, then restart"
-        return "mod files rebuilt \u2014 press Build in the Mods Manager, then restart"  # (no command-line build)
-
-    # --- the lobby ----------------------------------------------------------------------------------------
-    def _me(self):
-        return {"name": self.name.get().strip()[:20] or "Player", "play_as": self.play_as.get(),
-                "run": self.run.get()}
-
-    def open_lobby(self):
-        if getattr(self, "lobby", None) or self.proc or getattr(self, "_lobby_connecting", False):
-            return
-        sys.path.insert(0, HERE)
-        self.save_settings()
-        local = self.local_mode.get()
-        if local:
-            from lobby import Lobby
-            joining = self.role.get() == "join"
-            address = "127.0.0.1" if joining else ""
-            lob = Lobby(self.role.get(), address, self._me())
-            self._on_lobby_connected(lob)
-            return
-        if RELAY_URL:
-            from lobby import P2PLobby
-            joining = self.role.get() == "join"
-            code = self._code_var.get().strip().upper() if joining else ""
-            if joining and not re.match(r"^[A-Z]{4}$", code):
-                self.set_lobby_note("Enter the 4-letter code your friend shared", S_ERR)
-                return
-            self.set_lobby_note("Connecting — discovering your public address...", S_WARN)
-            self.lobby_btn.kh_configure(disabled=True)
-            self._lobby_connecting = True
-            self.leave_btn.kh_configure(disabled=False)   # (the wait for a joiner can be long: let them back out)
-            self._lobby_try = getattr(self, "_lobby_try", 0) + 1
-            attempt = self._lobby_try
-            role = self.role.get()
-            me = self._me()
-            def _on_code(c):
-                def _show():
-                    if attempt != self._lobby_try:
-                        return   # (left meanwhile)
-                    self._code_display.configure(text=c)
-                    self._copy_btn.pack(side="left", padx=(8, 0), pady=(6, 0))
-                    self.lobby_me.set("")
-                    self.lobby_peer.set("Friend: not joined yet")
-                    self.set_lobby_note("Share this code with your friend and wait for them to join. "
-                                        "(Both windows on this PC? Press Leave and pick Same PC in both.)", S_WARN)
-                self.root.after(0, _show)
-            def _connect():
-                lob = P2PLobby(role, code, me, on_code=_on_code if not joining else None)
-                self.root.after(0, lambda: self._on_lobby_connected(lob, attempt))
-            threading.Thread(target=_connect, daemon=True).start()
-        else:
-            from lobby import Lobby
-            if self.role.get() == "join" and not re.match(r"^[\w.\-:]+$", self.address.get().strip()):
-                self.set_lobby_note("Type your friend's address first (for example 192.168.1.20)", S_ERR)
-                return
-            lob = Lobby(self.role.get(), self.address.get().strip(), self._me())
-            self._on_lobby_connected(lob)
-
-    def _on_lobby_connected(self, lob, attempt=None):
-        if attempt is not None and attempt != getattr(self, "_lobby_try", 0):
-            try:   # the player left (or started over) while this one was still connecting
-                lob.close()
-            except Exception:
-                pass
-            return
-        self._lobby_connecting = False
-        if lob.error:
-            self.set_lobby_note(lob.error, S_ERR)
-            self.lobby_btn.kh_configure(disabled=False)
-            return
-        self.lobby = lob
-        self.go_at = None
-        self.lobby_btn.kh_configure(disabled=True)
-        self.ready_btn.kh_configure(disabled=False, text="Ready")
-        self.leave_btn.kh_configure(disabled=False)
-        if RELAY_URL and self.role.get() == "host":
-            pass  # code + note already set by on_code callback
-        elif RELAY_URL:
-            self.set_lobby_note("Connected — waiting for host to open the lobby...", S_WARN)
-        else:
-            self.set_lobby_note("In the lobby: waiting for your friend..." if self.role.get() == "host"
-                                else "Looking for your friend's lobby...", S_WARN)
-
-    def _lobby_changed(self):
-        if getattr(self, "lobby", None):
-            self.lobby.set(**self._me())
-
-    def toggle_ready(self):
-        if not getattr(self, "lobby", None):
-            return
-        ready = not self.lobby.me["ready"]
-        self.lobby.set(ready=ready, **self._me())
-        self.ready_btn.kh_configure(text="Not ready" if ready else "Ready")
-
-    def leave_lobby(self):
-        self._lobby_try = getattr(self, "_lobby_try", 0) + 1   # (a lobby still connecting is dropped when it ends)
-        if getattr(self, "lobby", None):
-            self.lobby.close()
-        try:
-            from lobby import close_pending
-            close_pending()   # (a P2P lobby still waiting for a joiner holds UDP 27015 too)
-        except ImportError:
-            pass
-        self.lobby, self.go_at, self._lobby_connecting = None, None, False
-        self.lobby_btn.kh_configure(disabled=False)
-        self.ready_btn.kh_configure(disabled=True, text="Ready")
-        self.leave_btn.kh_configure(disabled=True)
-        self.lobby_me.set("")
-        self.lobby_peer.set("")
-        if RELAY_URL:
-            self._code_display.configure(text="")
-            self._copy_btn.pack_forget()
-        self.set_lobby_note("Left the lobby.")
-
-    def set_lobby_note(self, text, color=S_INFO):
-        self.lobby_note.set(text)
-        self.lobby_note_label.configure(fg=color)
-
-    def _copy_code(self, event=None):
-        code = self._code_display.cget("text")
-        if not code:
-            return
-        self.root.clipboard_clear()
-        self.root.clipboard_append(code)
-        self._copy_btn.configure(text="✓", fg=S_OK)
-        self.root.after(1200, lambda: self._copy_btn.configure(text="⧉", fg=FG2))
-
-    def _lobby_tick(self):
-        """Show both players, and start once the countdown has run out (the host's lobby lets the port go a moment
-        later, so the joiner hears the end too)."""
-        lobby = getattr(self, "lobby", None)
-        if not lobby:
-            return
-        lobby.set(**self._me())   # (name, character, run: changed in the window)
-        who = {"sora": "Sora", "roxas": "Roxas"}
-        me = lobby.me
-        self.lobby_me.set(f"You: {me['name']} as {who.get(me['play_as'], '?')}"
-                          f" ({'ready' if me['ready'] else 'not ready'})")
-        peer = lobby.peer()
-        if not peer:
-            self.lobby_peer.set("Friend: not in the lobby yet")
-            if not self.go_at:
-                self.set_lobby_note("Waiting for your friend to open the lobby...", S_WARN)
-        else:
-            self.lobby_peer.set(f"Friend: {peer.get('name', '?')} as {who.get(peer.get('play_as'), '?')}"
-                                f" ({'ready' if peer.get('ready') else 'not ready'})")
-            problems = []
-            if peer.get("play_as") == me["play_as"]:
-                problems.append("you both picked the same character: one plays Sora, the other Roxas")
-            if peer.get("version") != me["version"]:
-                problems.append("your co-op files differ: both use the same kh2coop package")
-            if peer.get("run") != me["run"]:
-                problems.append("pick the same: New game or Our saves")
-            if problems and not self.go_at:
-                self.set_lobby_note("Fix first: " + "; ".join(problems), S_ERR)
-            elif lobby.remaining is not None and not lobby.go:
-                self.set_lobby_note(f"Starting in {int(lobby.remaining) + 1}...", S_OK)
-            elif not lobby.go:
-                self.set_lobby_note("Both here: press Ready when you are." if not (me["ready"] and peer.get("ready"))
-                                    else "Both ready!", S_INFO)
-        if lobby.go and not self.go_at:
-            self.go_at = time.time()
-            what = "choose NEW GAME" if me["run"] == "new" else "load your save"
-            self.set_lobby_note(f"Go! Both of you: {what} now.", S_OK)
-            self.write(f"Lobby: starting together ({what}); co-op starts by itself once you're in the game")
-        if self.go_at and time.time() - self.go_at > GO_GRACE:
-            lobby.close()
-            self.lobby = None
-            self.lobby_btn.kh_configure(disabled=False)
-            self.ready_btn.kh_configure(disabled=True, text="Ready")
-            self.leave_btn.kh_configure(disabled=True)
-            self.start()   # (the game started if it isn't running; co-op once the save is loaded)
-
-    # --- running main.py ----------------------------------------------------------------------------------
-    def command(self):
-        cmd = [python_exe(), "-u", os.path.join(HERE, "main.py"), self.role.get()]
-        if self.role.get() == "join":
-            if self.local_mode.get():
-                cmd.append("127.0.0.1")
-            else:
-                # In P2P mode use the STUN-discovered host IP; fall back to typed address
-                p2p_ip = getattr(getattr(self, "lobby", None), "peer_public_ip", None)
-                cmd.append(p2p_ip or (self._code_var.get().strip() if RELAY_URL else self.address.get().strip()))
-        cmd.append("--v2")
-        cmd += ["--play-as", self.play_as.get()]
-        if not self.share.get():
-            cmd.append("--no-share")
-        elif self.role.get() == "join":
-            cmd += ["--adopt", "yes" if self.adopt.get() else "no"]
-        cmd += ["--enemy-sync", "auto" if self.enemy_sync.get() else "off"]
-        if self.together.get():
-            cmd += ["--travel", "together"]
-        pid = getattr(self, "_game_pid", None)
-        if pid:
-            cmd += ["--pid", str(pid)]
-        if getattr(self, "local_mode", tk.BooleanVar()).get():
-            cmd += ["--interp", "30"]
-        return cmd
-
-    # --- mod auto-fix + windowed config helpers ---------------------------------------------------
-
-    def _kh_config_path(self):
-        """Find config1525.dat (KH2's display settings) in the user's My Games folder."""
-        base = os.path.join(documents(), GAME_DOCS, "Steam")
-        if not os.path.isdir(base):
-            return None
-        for entry in os.listdir(base):
-            cfg = os.path.join(base, entry, "config1525.dat")
-            if os.path.exists(cfg):
-                return cfg
-        return None
-
-    def _patch_windowed_config(self, windowed=True):
-        """Set display mode in config1525.dat: windowed (0x00) or fullscreen (0x03)."""
-        cfg = self._kh_config_path()
-        if not cfg:
-            return
-        try:
-            data = bytearray(open(cfg, "rb").read())
-            if len(data) > 0x1E:
-                data[0x1E] = 0x00 if windowed else 0x03
-                open(cfg, "wb").write(data)
-        except OSError:
-            pass
-
-    def _auto_fix_mods(self, game_dir, play_as):
-        """Enable the right kh2coop mod, disable conflicting ones, build. Returns (ok, msg)."""
-        # Local mode: both launchers share one game folder, so they must agree on the same mod config.
-        # Always use sora config (v2-roxas) to avoid the two launchers writing conflicting mods-KH2.txt
-        # entries and running competing builds at the same time.
-        local = getattr(self, "local_mode", tk.BooleanVar()).get()
-        if local:
-            play_as = "sora"
-        # Serialise builds across launcher instances (local co-op: two launchers, one OpenKH folder)
-        lock = os.path.join(HERE, ".building")
-        deadline = time.time() + 90
-        while True:
-            try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.close(fd)
-                break
-            except FileExistsError:
-                try:
-                    if time.time() - os.path.getmtime(lock) > 240:  # stale lock
-                        os.remove(lock)
-                        continue
-                except OSError:
-                    pass
-                if time.time() > deadline:
-                    return False, "Another build is still running — try again in a moment"
-                time.sleep(2)
-        try:
-            return self._auto_fix_mods_locked(game_dir, play_as)
-        finally:
-            try:
-                os.remove(lock)
-            except OSError:
-                pass
-
-    def _auto_fix_mods_locked(self, game_dir, play_as):
-        """Inner body of _auto_fix_mods, called with the build lock held."""
-        _, _, openkh = check_setup(game_dir, play_as)
-        if not openkh:
-            return False, "Couldn't find OpenKH folder"
-        mod       = MODS[play_as]
-        other     = MODS["roxas" if play_as == "sora" else "sora"]
-        to_remove = set(OLD_MODS) | {other}
-        if play_as == "sora":
-            to_remove.add(ROXAS_COMPLETE)
-        mods_txt  = os.path.join(openkh, "mods-KH2.txt")
-        try:
-            try:
-                lines = open(mods_txt, encoding="utf-8").read().splitlines()
-            except OSError:
-                lines = []
-            new_lines = [l for l in lines if l.strip() not in to_remove]
-            if mod not in new_lines:
-                new_lines.append(mod)
-            if play_as == "roxas" and ROXAS_COMPLETE not in new_lines:
-                if not os.path.isdir(os.path.join(openkh, "mods", "kh2", *ROXAS_COMPLETE.split("/"))):
-                    return False, f"Playing as Roxas needs {ROXAS_COMPLETE}: add it in the Mods Manager first"
-                new_lines.append(ROXAS_COMPLETE)
-            if new_lines != lines:
-                open(mods_txt, "w", encoding="utf-8").write("\n".join(new_lines) + "\n")
-        except OSError as e:
-            return False, f"Couldn't update mods list: {e}"
-        # Rebuild mod source files
-        py = python_exe()
-        make_script = os.path.join(HERE, "make_v2_mod.py")
-        mod_out = os.path.join(openkh, "mods", "kh2", *mod.split("/"))
-        if not os.path.isdir(mod_out) and os.path.exists(make_script):
-            extra = ["--sora"] if play_as == "roxas" else []
-            r = subprocess.run([py, make_script, openkh] + extra, cwd=HERE,
-                               capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
-            if r.returncode != 0:
-                return False, (r.stderr.strip() or r.stdout.strip() or "make_v2_mod.py failed")
-        # Never rebuild under a running game: the build rewrites the mod's files, and a game that starts (or loads a
-        # room) meanwhile misses some for good (same-PC co-op: the second game booted during the first launcher's
-        # build and its Roxas never got his motion set, N_ZZ010.mset: a T-pose in every room).
-        if game_running():
-            return False, ("KH2 is already running with the other mod setup: close the game, then press Start "
-                           "(rebuilding now would change its files while it runs)")
-        # First choice: tools/okhbuild runs the Mods Manager's own Build without its window (it must be closed).
-        name = "Roxas" if play_as == "roxas" else "Sora"
-        built, why = headless_build(openkh)
-        if built:
-            return True, mod
-        print(f"headless build: {why}")
-        # Otherwise open the Mods Manager with the new list for the player to press Build. (It reads mods-KH2.txt
-        # when it opens, so an open one must be closed first.)
-        mm_exe = mods_manager_exe(openkh)
-        if not mm_exe:
-            return False, f"Mod list set for {name}: open the Mods Manager, press Build, then Start here"
-        if mods_manager_running():
-            return False, f"Mod list set for {name}: close the Mods Manager, open it again, press Build, then Start"
-        subprocess.Popen([mm_exe], cwd=os.path.dirname(mm_exe))
-        return False, f"Mod list set for {name}: in the Mods Manager window press Build, then Start here again"
-
-    def _auto_fix_then_launch(self, game_dir):
-        """Background thread: auto-enable mod + build, then continue launch."""
-        play_as = self.play_as.get()
-        self.root.after(0, lambda: self.set_status("Enabling the right mod and building...", S_WARN))
-        ok, msg = self._auto_fix_mods(game_dir, play_as)
-        if ok:
-            self.root.after(0, lambda: self.write(f"Auto-enabled {msg} and rebuilt successfully"))
-            self.root.after(0, lambda: self._do_launch(game_dir))
-        else:
-            self.root.after(0, lambda: (self.write(f"Auto-fix: {msg}"),
-                                        self.set_status(msg, S_ERR),
-                                        self.start_btn.configure(state="normal"),
-                                        self.stop_btn.configure(state="disabled")))
-
-    def _pid_alive(self, pid):
-        """True if the given process is still running."""
-        try:
-            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"],
-                                 capture_output=True, text=True, creationflags=NO_WINDOW)
-            return str(pid) in out.stdout
-        except OSError:
-            return False
-
-    def _do_launch(self, game_dir):
-        """Actually launch the game exe and begin waiting for a save (main thread)."""
-        local = getattr(self, "local_mode", tk.BooleanVar()).get()
-        if local:
-            self._patch_windowed_config(True)
-        # In local mode, reuse the KH2 process we already started this session rather than
-        # launching a third instance every time the user presses Start after a disconnect.
-        existing_pid = getattr(self, "_game_pid", None)
-        if local and existing_pid and self._pid_alive(existing_pid):
-            self.write("KH2 already running (reusing existing window)")
-        elif not game_running() or local:
-            try:
-                gp = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
-                self._game_pid = gp.pid
-            except OSError as e:
-                self.set_status(f"Couldn't start the game: {e}", S_ERR)
-                self.start_btn.configure(state="normal")
-                self.stop_btn.configure(state="disabled")
-                return
-            self.write("Starting KH2" + (" (windowed)" if local else ""))
-        self.waiting_since = time.time()
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.set_status("Waiting for you to load a save in the game...", S_WARN)
-
-    # --- start / stop ------------------------------------------------------------------------------------
-
-    def start(self):
-        """Check the setup, start the game if it isn't running, and start co-op once a save is loaded."""
-        if self.proc or self.waiting_since:
-            return
-        # Another launcher (same-PC co-op) is building the mod: starting the game now would boot it on half-written
-        # files. Wait for that build, then check again.
-        lock = os.path.join(HERE, ".building")
-        try:
-            building = time.time() - os.path.getmtime(lock) < 240   # (older: left by a launcher that died mid-build)
-        except OSError:
-            building = False
-        if building:
-            self.set_status("Waiting for the other launcher's mod build to finish...", S_WARN)
-            self.root.after(1000, self.start)
-            return
-        game_dir = find_game_dir(self.settings.get("game_dir", ""))
-        if not game_dir:
-            self.set_status("Couldn't find KH2: press \"Game folder...\" and pick the game's folder", S_ERR)
-            return
-        # Same PC: both games share one build, always the Sora setup (_auto_fix_mods), so check against that one;
-        # checking against Roxas's made this launcher see a fine setup and launch while the other one rebuilt.
-        local = getattr(self, "local_mode", tk.BooleanVar()).get()
-        problems, notes, self.openkh = check_setup(game_dir, "sora" if local else self.play_as.get())
-        for line in notes:
-            self.write(line)
-        # Auto-fix any problem that only requires Mods Manager actions or make_v2_mod
-        fixable = problems and all(
-            ("Mods Manager" in p or "make_v2_mod" in p) and "setup wizard" not in p
-            for p in problems
-        )
-        if fixable:
-            self.save_settings()
-            self.start_btn.configure(state="disabled")
-            self.stop_btn.configure(state="disabled")
-            threading.Thread(target=self._auto_fix_then_launch, args=(game_dir,), daemon=True).start()
-            return
-        if problems:
-            for line in problems:
-                self.write("Setup: " + line)
-            self.set_status(problems[0], S_ERR)
-            return
-        self.save_settings()
-        self._do_launch(game_dir)
-
-    def open_mods_manager(self):
-        openkh = self.openkh
-        if not openkh:
-            game_dir = find_game_dir(self.settings.get("game_dir", ""))
-            openkh = check_setup(game_dir, self.play_as.get())[2] if game_dir else None
-        exe = mods_manager_exe(openkh)
-        if mods_manager_running():
-            self.set_status("The Mods Manager is already open")
-        elif exe:
-            subprocess.Popen([exe], cwd=os.path.dirname(exe))
-            self.set_status("Opened the Mods Manager: fix what the log says, press Build, then Start here")
-        else:
-            self.set_status("Couldn't find the OpenKH Mods Manager", S_ERR)
+        self._addr_row.shown = joining and not self.local_mode.get()
+        self.adopt_box.disabled = not (joining and self.share.get())
+        self.lobby_btn.text = "Join lobby" if joining else "Host lobby"
 
     def pick_game(self):
-        from tkinter import filedialog
-        d = filedialog.askdirectory(title=f"The game's folder ({GAME_FOLDER})")
-        if d and os.path.exists(os.path.join(d, GAME_EXE)):
+        res = window.create_file_dialog(webview.FileDialog.FOLDER) if window else None
+        d = res[0] if res else None
+        if d and os.path.exists(os.path.join(d, L.GAME_EXE)):
             self.settings["game_dir"] = os.path.normpath(d)
             self.save_settings()
-            self.set_status("Game folder set")
+            self.set_status("Game folder set", L.S_OK)
         elif d:
-            self.set_status(f"That folder doesn't have {GAME_EXE}", S_ERR)
+            self.set_status(f"That folder doesn't have {L.GAME_EXE}", L.S_ERR)
 
-    def launch_main(self):
-        self.waiting_since = None
-        # main.py binds the lobby's port (27015): an open or still-connecting lobby must let it go first
-        if getattr(self, "lobby", None) or getattr(self, "_lobby_connecting", False):
-            self.leave_lobby()
-        pid = getattr(self, "_game_pid", None)   # (main.py --pid uses its own stop file: same-PC co-op)
-        self._stop_path = os.path.join(HERE, f"stop_{pid}.flag") if pid else STOP_FLAG
-        try:
-            os.remove(self._stop_path)
-        except OSError:
-            pass
-        env = dict(os.environ)
-        if self.hud.get():
-            env.pop("KH2COOP_NO_HUD", None)
-        else:
-            env["KH2COOP_NO_HUD"] = "1"
-        cmd = self.command()
-        self.write("> " + " ".join(f'"{c}"' if " " in c else c for c in cmd[2:]))
-        try:
-            self.proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, text=True, bufsize=1, creationflags=NO_WINDOW)
-        except OSError as e:
-            self.set_status(f"Couldn't start Python: {e}", S_ERR)
-            self.proc = None
-            return
-        self.echo_proc = None
-        self.updates, self.last_update, self.connected_from = 0, 0.0, None
-        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.set_status("Starting...")
+    def state(self, since):
+        busy = bool(self.proc or self.waiting_since)
+        tag, url = getattr(self, "_update_info", (None, None))
+        return {
+            "status": self.status.get(), "statusColor": self.status_color, "busy": busy,
+            "connected": bool(self.proc and self.last_update and time.time() - self.last_update < 3),
+            "start": self.start_btn.as_dict(), "stop": self.stop_btn.as_dict(), "echo": self.echo_btn.as_dict(),
+            "lobbyBtn": self.lobby_btn.as_dict(), "readyBtn": self.ready_btn.as_dict(),
+            "leaveBtn": self.leave_btn.as_dict(),
+            "inLobby": bool(self.lobby or getattr(self, "_lobby_connecting", False)),
+            "code": self._code_display.text, "lobbyMe": self.lobby_me.get(), "lobbyPeer": self.lobby_peer.get(),
+            "lobbyNote": self.lobby_note.get(), "noteColor": self.note_color,
+            "showCode": self._addr_row.shown, "adoptDisabled": self.adopt_box.disabled,
+            "update": {"tag": tag, "text": self._update_lbl.text.strip(), "shown": self._update_banner.shown},
+            "log": [l for l in self.log_lines if l[0] > since],
+        }
 
-    def _read(self, proc):
-        for line in proc.stdout:
-            self.lines.put(line)
-        self.lines.put(None)
 
-    def echo_test(self):
-        """Start both host (--send-only) and join (127.0.0.1 --delay 1000) on this PC for a solo echo test."""
-        if self.proc or self.waiting_since:
-            return
-        game_dir = find_game_dir(self.settings.get("game_dir", ""))
-        if not game_dir:
-            self.set_status("Couldn't find KH2: press \"Game folder...\" and pick the game's folder", S_ERR)
-            return
-        problems, notes, self.openkh = check_setup(game_dir, self.play_as.get())
-        for line in notes:
-            self.write(line)
-        if problems:
-            for line in problems:
-                self.write("Setup: " + line)
-            self.set_status(problems[0], S_ERR)
-            return
-        self.save_settings()
-        self._stop_path = STOP_FLAG   # (the echo test's main.py runs without --pid)
-        try:
-            os.remove(STOP_FLAG)
-        except OSError:
-            pass
-        py = python_exe()
-        host_cmd = [py, "-u", os.path.join(HERE, "main.py"), "host", "--v2",
-                    "--play-as", self.play_as.get(), "--send-only"]
-        join_cmd = [py, "-u", os.path.join(HERE, "main.py"), "join", "127.0.0.1", "--v2", "--delay", "1000"]
-        self.write("> echo test: host --send-only + join 127.0.0.1 --delay 1000")
-        try:
-            self.proc = subprocess.Popen(host_cmd, cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, text=True, bufsize=1, creationflags=NO_WINDOW)
-            self.echo_proc = subprocess.Popen(join_cmd, cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                              stderr=subprocess.STDOUT, text=True, bufsize=1, creationflags=NO_WINDOW)
-        except OSError as e:
-            self.set_status(f"Couldn't start Python: {e}", S_ERR)
-            return
-        self.updates, self.last_update, self.connected_from = 0, 0.0, None
-        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
-        self.start_btn.configure(state="disabled")
-        self.echo_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.set_status("Echo test running \u2014 load a save and walk through a door", S_WARN)
+# --- the page's API -----------------------------------------------------------------------------------------------
+SETTING_VARS = {"play_as": "play_as", "role": "role", "local_mode": "local_mode", "code": "_code_var",
+                "address": "address", "name": "name", "run": "run", "share": "share", "adopt": "adopt",
+                "enemy_sync": "enemy_sync", "travel_together": "together", "hud": "hud",
+                "check_updates": "check_updates"}
 
-    def stop(self):
-        if self.waiting_since and not self.proc:  # still waiting for a save: just stop waiting
-            self.waiting_since = None
-            self.start_btn.configure(state="normal")
-            self.stop_btn.configure(state="disabled")
-            self.set_status("Not running")
-            return
-        if not self.proc:
-            return
-        if self.echo_proc:
+
+def on_loop(fn, *args, wait=False):
+    """Run fn on the launcher's thread (the page calls in on its own threads)."""
+    if not wait:
+        loop.after(0, fn, *args)
+        return None
+    box, done = [], threading.Event()
+    loop.after(0, lambda: (box.append(fn(*args)), done.set()))
+    done.wait(5)
+    return box[0] if box else None
+
+
+class Api:
+    def init(self):
+        def get():
+            d = {k: getattr(app, v).get() for k, v in SETTING_VARS.items()}
+            d.update(version=L.VERSION, relay=bool(L.RELAY_URL), discord=DISCORD,
+                     repo=L.GITHUB_REPO, game_dir=L.find_game_dir(app.settings.get("game_dir", "")) or "")
             try:
-                self.echo_proc.kill()
+                d["version_txt"] = open(os.path.join(HERE, "version.txt"), encoding="utf-8").read().strip()
             except OSError:
-                pass
-            self.echo_proc = None
-        self.set_status("Stopping (removing the in-game patches)...")
-        open(getattr(self, "_stop_path", STOP_FLAG), "w").close()
-        self.stop_btn.configure(state="disabled")
-        self.stopping_since = time.time()
+                d["version_txt"] = ""
+            return d
+        return on_loop(get, wait=True)
 
-    def unpatch(self):
-        if self.proc:
-            self.set_status("Stop first, then remove leftover patches", S_ERR)
-            return
-        pid = getattr(self, "_game_pid", None)
-        if pid and not game_running(pid):
-            self.set_status("The game is closed: nothing to unpatch")
-            return
-        out = subprocess.run([python_exe(), os.path.join(HERE, "unpatch.py")] + (["--pid", str(pid)] if pid else []),
-                             cwd=HERE, capture_output=True, text=True, creationflags=NO_WINDOW)
-        self.write((out.stdout + out.stderr).strip() or "unpatch.py finished")
-        self.set_status("Leftover patches checked")
+    def state(self, since=0):
+        return on_loop(app.state, since, wait=True)
 
-    def tick(self):
-        self._lobby_tick()
-        while True:
-            try:
-                line = self.lines.get_nowait()
-            except queue.Empty:
-                break
-            if line is None:
-                self.finished()
-                break
-            self.on_line(line)
-        if self.waiting_since and not self.proc and time.time() - getattr(self, "_last_check", 0) > 1:
-            self._last_check = time.time()
-            if in_game(getattr(self, "_game_pid", None)):
-                self.write("Save loaded: starting co-op")
-                self.launch_main()
-            elif not game_running(getattr(self, "_game_pid", None)) and time.time() - self.waiting_since > 60:
-                self.waiting_since = None
-                self.start_btn.configure(state="normal")
-                self.stop_btn.configure(state="disabled")
-                self.set_status("The game isn't running (closed, or it didn't start)", S_ERR)
-        if self.proc:
-            if self.last_update and time.time() - self.last_update < 3:
-                pass  # status set by on_line
-            elif getattr(self, "stopping_since", None) and time.time() - self.stopping_since > 15:
-                self.write("main.py didn't stop in 15 s: closing it (then removing leftover patches)")
-                self.proc.kill()
-        self.root.after(200, self.tick)
+    def set(self, key, value):
+        def do():
+            getattr(app, SETTING_VARS[key]).set(value)
+            if key in ("role", "local_mode", "share"):
+                app._sync_role()
+            if key in ("play_as", "run", "name"):
+                app._lobby_changed()
+            app.save_settings()
+        on_loop(do)
 
-    def on_line(self, line):
-        m = re.search(r"\[(\d+) updates received\]", line)
-        if m:
-            n = int(m.group(1))
-            if n > self.updates:
-                self.updates, self.last_update = n, time.time()
-                self.set_status("Connected: playing together", S_OK)
-            elif time.time() - self.last_update > 3:
-                self.set_status("Running, waiting for the other player...", S_WARN)
-            if "no data" not in line:
-                return  # (once a second: too much for the log)
-        if "connected from" in line:
-            self.connected_from = line.strip()
-        if line.startswith(("Hosting on port", "Joining ")):
-            self.set_status("Running, waiting for the other player...", S_WARN)
-        self.write(line)
+    def action(self, name):
+        fn = {"start": app.start, "stop": app.stop, "echo": app.echo_test, "lobby": app.open_lobby,
+              "ready": app.toggle_ready, "leave": app.leave_lobby, "mods": app.open_mods_manager,
+              "unpatch": app.unpatch, "update": app.do_update}.get(name)
+        if fn:
+            on_loop(fn)
+        elif name == "folder":
+            threading.Thread(target=app.pick_game, daemon=True).start()   # (dialog: not on the page's thread)
 
-    def finished(self):
-        code = self.proc.poll() if self.proc else None
-        self.proc = None
-        killed = getattr(self, "stopping_since", None) and code not in (0, None)
-        self.stopping_since = None
+    def news(self):
+        """The latest GitHub releases, for the news cards."""
+        import json
+        import urllib.request
         try:
-            os.remove(getattr(self, "_stop_path", STOP_FLAG))
-        except OSError:
-            pass
-        if killed or (code not in (0, None)):
-            self.unpatch()
-            self.set_status("Stopped (with an error: see the log)", S_ERR)
-        else:
-            self.set_status("Not running")
-        self.start_btn.configure(state="normal")
-        self.echo_btn.configure(state="normal")
-        self.stop_btn.configure(state="disabled")
+            req = urllib.request.Request(f"https://api.github.com/repos/{L.GITHUB_REPO}/releases?per_page=6",
+                                         headers={"User-Agent": "kh2coop-launcher"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read())
+            return [{"title": d.get("name") or d.get("tag_name", ""), "tag": d.get("tag_name", ""),
+                     "date": (d.get("published_at") or "")[:10], "body": (d.get("body") or "")[:600],
+                     "url": d.get("html_url", "")} for d in data]
+        except Exception:
+            return []
 
-    def save_settings(self):
-        addr = self._code_var.get().strip().upper() if RELAY_URL else self.address.get().strip()
-        self.settings.update(role=self.role.get(), play_as=self.play_as.get(), address=addr,
-                             share=self.share.get(),
-                             adopt=self.adopt.get(), enemy_sync=self.enemy_sync.get(),
-                             travel_together=self.together.get(), hud=self.hud.get(),
-                             name=self.name.get().strip(), run=self.run.get(),
-                             check_updates=self.check_updates.get(),
-                             local_mode=self.local_mode.get())
-        try:
-            json.dump(self.settings, open(SETTINGS, "w"), indent=1)
-        except OSError:
-            pass
+    def open_url(self, url):
+        if url.startswith("https://"):
+            os.startfile(url)
 
-    def on_close(self):
-        if getattr(self, "lobby", None):
-            self.lobby.close()
-        if self.proc:
-            self.stop()
-            self.root.after(500, self._close_when_done)
-        else:
-            self.root.destroy()
+    def open_folder(self):
+        os.startfile(HERE)
 
-    def _close_when_done(self):
-        if self.proc and time.time() - self.stopping_since < 15:
-            self.root.after(500, self._close_when_done)
-            return
-        if self.proc:
-            self.proc.kill()
-        self.root.destroy()
+    def minimize(self):
+        window.minimize()
+
+    def close(self):
+        on_loop(app.on_close)
 
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    Launcher(root)
-    root.geometry("1280x800")
-    root.resizable(False, False)
-    root.mainloop()
+    if not _ensure_webview():
+        _classic()
+    import webview
+    loop = Loop()
+    window = None
+    app = WebLauncher(loop)
+    threading.Thread(target=loop.run, daemon=True).start()
+    window = webview.create_window(f"KH2 Co-op  v{L.VERSION}", os.path.join(HERE, "launcher_ui", "index.html"),
+                                   js_api=Api(), width=1280, height=760, min_size=(1080, 680), frameless=True,
+                                   easy_drag=False, background_color="#07080f")
+    loop.on_destroy = lambda: window.destroy()
+    window.events.closing += lambda: (on_loop(app.on_close) if loop.alive else None) or (not loop.alive)
+    try:
+        webview.start(gui="edgechromium", icon=os.path.join(HERE, "icon.ico"))
+    except Exception:
+        _classic()

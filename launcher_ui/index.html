@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Two Become One</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="scene">
+  <div class="bg-pattern"></div>
+  <div class="bg-glow"></div>
+  <img class="keyblade" src="keyblade_tbo.png" alt="">
+  <div class="particles" id="particles"></div>
+  <div class="vignette"></div>
+</div>
+
+<!-- top bar -->
+<header class="topbar pywebview-drag-region">
+  <div class="brand">
+    <img src="crown_bronze.png" alt="">
+    <span class="brand-name">Two Become One</span>
+    <span class="chip" id="ver">v1.0.0</span>
+  </div>
+  <nav class="nav">
+    <button class="nav-item active" data-page="home">Play</button>
+    <button class="nav-item" data-page="settings">Settings</button>
+    <button class="nav-item" data-page="log">Log</button>
+  </nav>
+  <div class="win">
+    <button class="icon-btn" id="discordBtn" title="Discord">
+      <svg viewBox="0 0 24 24"><path d="M19.6 5.3A17 17 0 0 0 15.4 4l-.5 1.1a15.7 15.7 0 0 0-5.8 0L8.6 4a17 17 0 0 0-4.2 1.3C1.7 9.3 1 13.2 1.3 17a17 17 0 0 0 5.2 2.6l1.1-1.8a11 11 0 0 1-1.7-.8l.4-.3a12.2 12.2 0 0 0 11.4 0l.4.3-1.7.8 1.1 1.8a17 17 0 0 0 5.2-2.6c.4-4.4-.7-8.3-3.1-11.7ZM8.5 14.7c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Zm7 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Z"/></svg>
+    </button>
+    <button class="icon-btn" id="githubBtn" title="GitHub">
+      <svg viewBox="0 0 24 24"><path d="M12 1.5a10.5 10.5 0 0 0-3.3 20.5c.5.1.7-.2.7-.5v-1.8c-2.9.6-3.5-1.4-3.5-1.4-.5-1.2-1.2-1.5-1.2-1.5-.9-.7.1-.6.1-.6 1 .1 1.6 1.1 1.6 1.1.9 1.6 2.5 1.1 3.1.9.1-.7.4-1.1.7-1.4-2.3-.3-4.8-1.2-4.8-5.2 0-1.1.4-2.1 1.1-2.8-.1-.3-.5-1.4.1-2.8 0 0 .9-.3 2.9 1.1a10 10 0 0 1 5.2 0c2-1.4 2.9-1.1 2.9-1.1.6 1.4.2 2.5.1 2.8.7.7 1.1 1.7 1.1 2.8 0 4-2.5 4.9-4.8 5.2.4.3.7 1 .7 2v2.9c0 .3.2.6.7.5A10.5 10.5 0 0 0 12 1.5Z"/></svg>
+    </button>
+    <button class="icon-btn" id="folderBtn" title="Open the co-op folder">
+      <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z"/></svg>
+    </button>
+    <span class="sep"></span>
+    <button class="icon-btn" id="minBtn" title="Minimize"><svg viewBox="0 0 24 24"><rect x="5" y="11.2" width="14" height="1.6" rx=".8"/></svg></button>
+    <button class="icon-btn close" id="closeBtn" title="Close"><svg viewBox="0 0 24 24"><path d="M6.4 5.3 12 10.9l5.6-5.6 1.1 1.1-5.6 5.6 5.6 5.6-1.1 1.1-5.6-5.6-5.6 5.6-1.1-1.1 5.6-5.6-5.6-5.6Z"/></svg></button>
+  </div>
+</header>
+
+<div class="update-banner hidden" id="updateBanner">
+  <span class="spark">&#10022;</span>
+  <span id="updateText">Update available</span>
+  <button class="btn small gold" id="updateBtn">Install</button>
+</div>
+
+<!-- home -->
+<main class="page active" id="page-home">
+  <section class="hero">
+    <div class="eyebrow">Kingdom Hearts II Final Mix &middot; Online Co-op</div>
+    <h1 class="title">Two Become One</h1>
+    <p class="tagline">One plays Sora, the other plays Roxas. Same world, same enemies, shared progress.</p>
+  </section>
+
+  <section class="setup">
+    <div class="block">
+      <div class="label">Play as</div>
+      <div class="chars">
+        <button class="char sora" data-char="sora">
+          <span class="crest">S</span>
+          <span class="char-text"><b>Sora</b><small>Keyblade wielder</small></span>
+        </button>
+        <button class="char roxas" data-char="roxas">
+          <span class="crest">R</span>
+          <span class="char-text"><b>Roxas</b><small>Roxas Complete</small></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="block">
+        <div class="label">Connection</div>
+        <div class="seg" id="segConn">
+          <button data-v="online">Online</button>
+          <button data-v="local">Same PC</button>
+        </div>
+      </div>
+      <div class="block">
+        <div class="label">Role</div>
+        <div class="seg" id="segRole">
+          <button data-v="host">Host</button>
+          <button data-v="join">Join</button>
+        </div>
+      </div>
+      <div class="block">
+        <div class="label">Run</div>
+        <div class="seg" id="segRun">
+          <button data-v="new">New game</button>
+          <button data-v="continue">Our saves</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="playzone">
+    <div class="play-wrap">
+      <button class="play" id="playBtn"><span class="play-shine"></span><span id="playText">PLAY</span></button>
+      <button class="play-more" id="moreBtn" title="More">
+        <svg viewBox="0 0 24 24"><path d="m6.5 9 5.5 5.5L17.5 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="menu hidden" id="moreMenu">
+        <button data-act="echo">Solo echo test</button>
+        <button data-act="mods">Open Mods Manager</button>
+        <button data-act="folder">Set game folder&hellip;</button>
+        <button data-act="unpatch">Remove leftover patches</button>
+      </div>
+    </div>
+    <div class="status">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">Ready to play</span>
+    </div>
+  </section>
+
+  <aside class="side">
+  <section class="lobby glass" id="lobbyCard">
+    <div class="lobby-head">
+      <div>
+        <div class="label">Lobby</div>
+        <div class="lobby-sub" id="lobbySub">Start together, at the same moment</div>
+      </div>
+      <div class="code-box" id="codeBox">
+        <span class="code" id="codeDisplay"></span>
+        <button class="icon-btn tiny" id="copyBtn" title="Copy code">
+          <svg viewBox="0 0 24 24"><path d="M8 3h10a2 2 0 0 1 2 2v10h-2V5H8Zm-3 4h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/></svg>
+        </button>
+      </div>
+      <input class="code-input" id="codeInput" maxlength="4" placeholder="CODE" spellcheck="false">
+      <input class="code-input wide hidden" id="addrInput" placeholder="Friend's address" spellcheck="false">
+    </div>
+    <div class="players">
+      <div class="player" id="pMe"><span class="dot"></span><span class="pname">You</span></div>
+      <div class="player" id="pPeer"><span class="dot"></span><span class="pname">Friend</span></div>
+    </div>
+    <div class="note" id="lobbyNote"></div>
+    <div class="lobby-actions">
+      <button class="btn" id="lobbyBtn">Host lobby</button>
+      <button class="btn" id="readyBtn">Ready</button>
+      <button class="btn ghost" id="leaveBtn">Leave</button>
+    </div>
+  </section>
+
+    <div class="side-title"><span>Patch notes</span><button class="link" id="allNews">All releases &rsaquo;</button></div>
+    <div class="news" id="news">
+      <div class="news-card skeleton"></div>
+      <div class="news-card skeleton"></div>
+    </div>
+    <button class="discord-card" id="discordCard">
+      <svg viewBox="0 0 24 24"><path d="M19.6 5.3A17 17 0 0 0 15.4 4l-.5 1.1a15.7 15.7 0 0 0-5.8 0L8.6 4a17 17 0 0 0-4.2 1.3C1.7 9.3 1 13.2 1.3 17a17 17 0 0 0 5.2 2.6l1.1-1.8a11 11 0 0 1-1.7-.8l.4-.3a12.2 12.2 0 0 0 11.4 0l.4.3-1.7.8 1.1 1.8a17 17 0 0 0 5.2-2.6c.4-4.4-.7-8.3-3.1-11.7ZM8.5 14.7c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Zm7 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Z"/></svg>
+      <span><b>Join the Discord</b><small>Find a partner, report bugs, get help</small></span>
+    </button>
+  </aside>
+</main>
+
+<!-- settings -->
+<main class="page" id="page-settings">
+  <div class="panel glass">
+    <h2>Settings</h2>
+    <div class="field">
+      <label>Your name in the lobby</label>
+      <input id="nameInput" maxlength="20" placeholder="Player" spellcheck="false">
+    </div>
+    <div class="toggles">
+      <label class="toggle"><input type="checkbox" data-key="share"><span class="sw"></span>
+        <span><b>Share progress</b><small>Story, chests, items and munny pickups</small></span></label>
+      <label class="toggle" id="adoptRow"><input type="checkbox" data-key="adopt"><span class="sw"></span>
+        <span><b>Start from the host's progress</b><small>Joining only: take the host's story, chests and items</small></span></label>
+      <label class="toggle"><input type="checkbox" data-key="enemy_sync"><span class="sw"></span>
+        <span><b>Shared enemies</b><small>The host's game runs the enemies for both of you</small></span></label>
+      <label class="toggle"><input type="checkbox" data-key="travel_together"><span class="sw"></span>
+        <span><b>Always travel together</b><small>Doors take you both (otherwise press F6 to meet up)</small></span></label>
+      <label class="toggle"><input type="checkbox" data-key="hud"><span class="sw"></span>
+        <span><b>Partner HUD gauge</b><small>Their face, HP and MP next to yours</small></span></label>
+      <label class="toggle"><input type="checkbox" data-key="check_updates"><span class="sw"></span>
+        <span><b>Check for updates</b><small>Looks for a new release when the launcher opens</small></span></label>
+    </div>
+    <div class="field">
+      <label>Game folder</label>
+      <div class="path-row"><span class="path" id="gameDir">Not found</span><button class="btn small" id="pickFolder">Change&hellip;</button></div>
+    </div>
+    <div class="about" id="about"></div>
+  </div>
+</main>
+
+<!-- log -->
+<main class="page" id="page-log">
+  <div class="panel glass log-panel">
+    <div class="log-head"><h2>Log</h2><button class="btn small ghost" id="copyLog">Copy</button></div>
+    <pre class="log" id="log"></pre>
+  </div>
+</main>
+
+<div class="toast hidden" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

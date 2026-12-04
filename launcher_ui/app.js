@@ -1,0 +1,198 @@
+// Two Become One launcher page: talks to launcher_web.pyw through pywebview's js_api.
+"use strict";
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+let api = null, cfg = {}, logSeq = 0, last = {};
+
+// ---------- background particles ----------
+(() => {
+  const box = $("#particles");
+  for (let i = 0; i < 28; i++) {
+    const p = document.createElement("span");
+    p.style.left = (35 + Math.random() * 65) + "%";
+    p.style.animationDuration = (9 + Math.random() * 12) + "s";
+    p.style.animationDelay = (-Math.random() * 20) + "s";
+    const s = 1.5 + Math.random() * 2.5;
+    p.style.width = p.style.height = s + "px";
+    box.appendChild(p);
+  }
+})();
+
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.classList.remove("hidden");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.add("hidden"), 1800);
+}
+
+// ---------- navigation ----------
+function show(page) {
+  $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+  $$(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
+}
+$$(".nav-item").forEach((b) => b.addEventListener("click", () => show(b.dataset.page)));
+
+// ---------- settings in the page ----------
+function set(key, value) { cfg[key] = value; api.set(key, value); render(); }
+
+function render() {
+  $$(".char").forEach((b) => b.classList.toggle("active", b.dataset.char === cfg.play_as));
+  $$("#segConn button").forEach((b) => b.classList.toggle("active", b.dataset.v === (cfg.local_mode ? "local" : "online")));
+  $$("#segRole button").forEach((b) => b.classList.toggle("active", b.dataset.v === cfg.role));
+  $$("#segRun button").forEach((b) => b.classList.toggle("active", b.dataset.v === cfg.run));
+  $$(".toggle input").forEach((i) => { i.checked = !!cfg[i.dataset.key]; });
+  $("#adoptRow").classList.toggle("disabled", !(cfg.role === "join" && cfg.share));
+}
+
+$$(".char").forEach((b) => b.addEventListener("click", () => set("play_as", b.dataset.char)));
+$$("#segConn button").forEach((b) => b.addEventListener("click", () => set("local_mode", b.dataset.v === "local")));
+$$("#segRole button").forEach((b) => b.addEventListener("click", () => set("role", b.dataset.v)));
+$$("#segRun button").forEach((b) => b.addEventListener("click", () => set("run", b.dataset.v)));
+$$(".toggle input").forEach((i) => i.addEventListener("change", () => set(i.dataset.key, i.checked)));
+$("#nameInput").addEventListener("input", (e) => set("name", e.target.value));
+$("#codeInput").addEventListener("input", (e) => {
+  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
+  set("code", e.target.value);
+});
+$("#addrInput").addEventListener("input", (e) => set("address", e.target.value.trim()));
+
+// ---------- actions ----------
+const act = (name) => api && api.action(name);
+$("#playBtn").addEventListener("click", () => act(last.busy ? "stop" : "start"));
+$("#lobbyBtn").addEventListener("click", () => act("lobby"));
+$("#readyBtn").addEventListener("click", () => act("ready"));
+$("#leaveBtn").addEventListener("click", () => act("leave"));
+$("#updateBtn").addEventListener("click", () => act("update"));
+$("#pickFolder").addEventListener("click", () => act("folder"));
+$("#moreBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#moreMenu").classList.toggle("hidden"); });
+document.addEventListener("click", () => $("#moreMenu").classList.add("hidden"));
+$$("#moreMenu button").forEach((b) => b.addEventListener("click", () => {
+  act(b.dataset.act);
+  if (b.dataset.act !== "folder") show(b.dataset.act === "unpatch" ? "log" : "home");
+}));
+$("#copyBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText($("#codeDisplay").textContent).then(() => toast("Code copied"));
+});
+$("#copyLog").addEventListener("click", () => navigator.clipboard.writeText($("#log").textContent).then(() => toast("Log copied")));
+$("#discordBtn").addEventListener("click", () => api.open_url(cfg.discord));
+$("#discordCard").addEventListener("click", () => api.open_url(cfg.discord));
+$("#githubBtn").addEventListener("click", () => api.open_url("https://github.com/" + cfg.repo));
+$("#allNews").addEventListener("click", () => api.open_url("https://github.com/" + cfg.repo + "/releases"));
+$("#folderBtn").addEventListener("click", () => api.open_folder());
+$("#minBtn").addEventListener("click", () => api.minimize());
+$("#closeBtn").addEventListener("click", () => api.close());
+
+// ---------- live state from Python ----------
+function btn(el, w) {
+  el.disabled = !!w.disabled;
+  if (w.text) el.textContent = w.text;
+}
+
+function applyState(s) {
+  last = s;
+  // play button
+  const play = $("#playBtn");
+  play.classList.toggle("stop", s.busy);
+  $("#playText").textContent = s.busy ? "STOP" : "PLAY";
+  play.disabled = s.busy ? s.stop.disabled : s.start.disabled;
+  $("#statusText").textContent = s.status;
+  $("#statusDot").className = "status-dot " + (s.connected ? "ok" : s.statusColor);
+
+  // lobby
+  btn($("#lobbyBtn"), s.lobbyBtn);
+  btn($("#readyBtn"), s.readyBtn);
+  $("#leaveBtn").disabled = s.leaveBtn.disabled;
+  const joining = cfg.role === "join";
+  const online = !cfg.local_mode;
+  $("#codeBox").classList.toggle("hidden", !(s.code && online && !joining));
+  $("#codeDisplay").textContent = s.code || "";
+  $("#codeInput").classList.toggle("hidden", !(online && joining && cfg.relay));
+  $("#addrInput").classList.toggle("hidden", !(online && joining && !cfg.relay));
+  $("#lobbySub").textContent = cfg.local_mode ? "Both games on this PC"
+    : joining ? "Enter your friend's code, then Join" : "Host, then share the code";
+  const pl = (el, text, fallback) => {
+    el.querySelector(".pname").textContent = text || fallback;
+    el.classList.toggle("here", !!text && !/not (in the lobby|joined)/.test(text));
+    el.classList.toggle("ready", /\(ready\)/.test(text || ""));
+  };
+  pl($("#pMe"), s.lobbyMe, "You: " + (cfg.name || "Player") + " as " + (cfg.play_as === "roxas" ? "Roxas" : "Sora"));
+  pl($("#pPeer"), s.lobbyPeer, "Friend: waiting for the lobby");
+  const note = $("#lobbyNote");
+  note.textContent = s.lobbyNote || (s.inLobby ? "" : "Both open the lobby, press Ready, and the game starts for both at once.");
+  note.className = "note " + (s.lobbyNote ? s.noteColor : "");
+
+  // update banner
+  const ub = $("#updateBanner");
+  ub.classList.toggle("hidden", !s.update.shown);
+  if (s.update.shown) $("#updateText").textContent = s.update.text.replace(/^✦\s*/, "");
+  $("#updateBtn").classList.toggle("hidden", !/click Install/.test(s.update.text));
+
+  // log
+  if (s.log.length) {
+    const box = $("#log");
+    const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+    box.textContent += s.log.map((l) => l[1]).join("\n") + "\n";
+    logSeq = s.log[s.log.length - 1][0];
+    if (box.textContent.length > 120000) box.textContent = box.textContent.slice(-90000);
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  }
+}
+
+async function poll() {
+  try { applyState(await api.state(logSeq)); } catch (e) { /* window closing */ }
+  setTimeout(poll, 250);
+}
+
+function esc(t) { const d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
+
+async function loadNews() {
+  const items = await api.news();
+  const box = $("#news");
+  if (!items || !items.length) {
+    box.innerHTML = `<div class="news-card"><h3>No patch notes yet</h3><p>Releases on GitHub show up here.</p></div>`;
+    return;
+  }
+  box.innerHTML = "";
+  items.forEach((n) => {
+    const b = document.createElement("button");
+    b.className = "news-card";
+    const body = n.body.replace(/[#*`>_]/g, "").replace(/\r?\n+/g, " ").trim();
+    b.innerHTML = `<div class="meta"><span class="tag">${esc(n.tag)}</span><span>${esc(n.date)}</span></div>
+      <h3>${esc(n.title)}</h3><p>${esc(body || "See the release on GitHub.")}</p>`;
+    b.addEventListener("click", () => api.open_url(n.url));
+    box.appendChild(b);
+  });
+}
+
+async function boot(a) {
+  api = a;
+  cfg = await api.init();
+  $("#ver").textContent = "v" + (cfg.version_txt || cfg.version);
+  $("#nameInput").value = cfg.name || "";
+  $("#codeInput").value = (cfg.code || "").slice(0, 4);
+  $("#addrInput").value = cfg.address || "";
+  $("#gameDir").textContent = cfg.game_dir || "Not found: press Change and pick the game's folder";
+  $("#about").textContent = `Two Become One ${cfg.version_txt || "v" + cfg.version} · KH2 Final Mix co-op · github.com/${cfg.repo}`;
+  render();
+  poll();
+  loadNews();
+}
+
+window.addEventListener("pywebviewready", () => boot(window.pywebview.api));
+
+// Opened in a normal browser (designing the page): a stand-in API with sample data.
+setTimeout(() => {
+  if (api) return;
+  const st = { status: "Ready to play", statusColor: "info", busy: false, connected: false,
+    start: {}, stop: { disabled: true }, echo: {}, lobbyBtn: { text: "Host lobby" }, readyBtn: { text: "Ready", disabled: true },
+    leaveBtn: { disabled: true }, inLobby: false, code: "", lobbyMe: "", lobbyPeer: "", lobbyNote: "", noteColor: "info",
+    update: { shown: false, text: "" }, log: [[1, "Two Become One launcher (preview)"]] };
+  boot({
+    init: async () => ({ play_as: "sora", role: "host", local_mode: false, code: "", address: "", name: "Nitro", run: "new",
+      share: true, adopt: true, enemy_sync: true, travel_together: false, hud: true, check_updates: true, version: "1.0.0",
+      version_txt: "", relay: true, discord: "", repo: "Nitro1417/Two-Become-One-KH2-Multiplayer", game_dir: "" }),
+    state: async () => { const s = { ...st }; st.log = []; return s; },
+    set: () => {}, action: () => {}, news: async () => [], open_url: () => {}, open_folder: () => {}, minimize: () => {}, close: () => {},
+  });
+}, 1500);

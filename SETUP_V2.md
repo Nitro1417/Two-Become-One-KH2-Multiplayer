@@ -32,7 +32,8 @@ in the same places, doing the same attacks. Do every step below on **both** PCs.
 ## 2. Python
 
 1. Install **Python 3.8 or newer** from python.org (tick **"Add Python to PATH"** in the installer).
-2. Open a terminal (Start menu, type `cmd`) and run: `python -m pip install numpy pillow`
+2. Open a terminal (Start menu, type `cmd`) and run: `python -m pip install numpy pillow pywebview` (pywebview is for the launcher's window; the launcher
+   installs it itself if it's missing)
 3. Unzip the **`kh2coop`** folder onto the PC, for example to `Documents\kh2coop`. Both of you need **this same
    version** of the folder (an older one won't understand everything the newer one sends).
 
