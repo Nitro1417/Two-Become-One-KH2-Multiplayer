@@ -18,6 +18,7 @@ Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player 
 - **Revive system** — getting hit to 0 HP puts you in a KO state; your partner can revive you with Cure instead of a Game Over
 - **Drive Forms** — your partner's Drive forms appear on your screen
 - **Partner HUD** — the other player's HP gauge shows on your screen
+- **Quick boot** — starting from the launcher skips the copyright screen and the long title intro, straight to the title menu
 - **Co-op saves** — a second set of 99 save slots just for co-op, on a **Co-op** tab of the Load screen (see Controls); your solo saves are never touched
 - **Lobby** — both players see each other's character and readiness before starting; a countdown kicks off the run at the same time
 - **Themed launcher** — double-click `launcher.pyw` to start, no terminal needed; auto-updates when a new release is out

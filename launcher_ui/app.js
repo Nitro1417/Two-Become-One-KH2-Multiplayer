@@ -40,7 +40,6 @@ function render() {
   $$(".char").forEach((b) => b.classList.toggle("active", b.dataset.char === cfg.play_as));
   $$("#segConn button").forEach((b) => b.classList.toggle("active", b.dataset.v === (cfg.local_mode ? "local" : "online")));
   $$("#segRole button").forEach((b) => b.classList.toggle("active", b.dataset.v === cfg.role));
-  $$("#segRun button").forEach((b) => b.classList.toggle("active", b.dataset.v === cfg.run));
   $$(".toggle input").forEach((i) => { i.checked = !!cfg[i.dataset.key]; });
   $("#adoptRow").classList.toggle("disabled", !(cfg.role === "join" && cfg.share));
 }
@@ -48,7 +47,6 @@ function render() {
 $$(".char").forEach((b) => b.addEventListener("click", () => set("play_as", b.dataset.char)));
 $$("#segConn button").forEach((b) => b.addEventListener("click", () => set("local_mode", b.dataset.v === "local")));
 $$("#segRole button").forEach((b) => b.addEventListener("click", () => set("role", b.dataset.v)));
-$$("#segRun button").forEach((b) => b.addEventListener("click", () => set("run", b.dataset.v)));
 $$(".toggle input").forEach((i) => i.addEventListener("change", () => set(i.dataset.key, i.checked)));
 $("#nameInput").addEventListener("input", (e) => set("name", e.target.value));
 $("#codeInput").addEventListener("input", (e) => {

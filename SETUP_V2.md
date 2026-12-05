@@ -80,9 +80,9 @@ needs enabling or a Build in the Mods Manager), installs the co-op game script (
 starts co-op as soon as you load a save. **Stop** ends it cleanly; the status line says when you're connected; it
 remembers your choices for next time. The steps below are the same thing by hand.
 
-**Starting together: the lobby.** In the launcher, both type a name, pick **New game** or **Our saves**, and press
+**Starting together: the lobby.** In the launcher, both type a name and press
 **Open lobby** (the host first). Each sees the other's name and character, and the lobby warns if you picked the
-same character, different runs, or different co-op files. Both press **Ready**: after a 3-second countdown it says
+same character or have different co-op files. Both press **Ready**: after a 3-second countdown it says
 **Go!**, starts the game if it isn't running, and starts co-op by itself once you're in (pick **New Game** or load
 your save right then, at the same time). It uses the same port as the co-op (UDP 27015), nothing more to forward.
 

@@ -919,18 +919,6 @@ class Launcher:
                  font=("Segoe UI", 9)).pack(side="left", padx=(4, 0))
         ttk.Entry(nrow, textvariable=self.name, width=16).pack(side="left", padx=8)
 
-        run_peers = []
-        run_row = tk.Frame(w, bg=BG)
-        run_row.pack(fill="x")
-        run_row.columnconfigure(0, weight=1)
-        run_row.columnconfigure(1, weight=1)
-        rn_l = tk.Frame(run_row, bg=BG)
-        rn_l.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-        rn_r = tk.Frame(run_row, bg=BG)
-        rn_r.grid(row=0, column=1, sticky="nsew")
-        self._kh_toggle(rn_l, "New game", "new", self.run, run_peers, self._lobby_changed)
-        self._kh_toggle(rn_r, "Our saves", "continue", self.run, run_peers, self._lobby_changed)
-
         # ── PROGRESS ────────────────────────────────────────────────────────
         divider()
         sec_lbl("PROGRESS")
@@ -1244,8 +1232,6 @@ class Launcher:
                 problems.append("you both picked the same character: one plays Sora, the other Roxas")
             if peer.get("version") != me["version"]:
                 problems.append("your co-op files differ: both use the same kh2coop package")
-            if peer.get("run") != me["run"]:
-                problems.append("pick the same: New game or Our saves")
             if problems and not self.go_at:
                 self.set_lobby_note("Fix first: " + "; ".join(problems), S_ERR)
             elif lobby.remaining is not None and not lobby.go:
@@ -1255,7 +1241,7 @@ class Launcher:
                                     else "Both ready!", S_INFO)
         if lobby.go and not self.go_at:
             self.go_at = time.time()
-            what = "choose NEW GAME" if me["run"] == "new" else "load your save"
+            what = "start a new game or load a co-op save"
             self.set_lobby_note(f"Go! Both of you: {what} now.", S_OK)
             self.write(f"Lobby: starting together ({what}); co-op starts by itself once you're in the game")
         if self.go_at and time.time() - self.go_at > GO_GRACE:

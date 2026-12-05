@@ -44,6 +44,15 @@ PAGE_SITE = 0x2F86B0
 PAGE_ORIGINAL = bytes.fromhex("498b4f1833db")         # mov rcx, [r15+0x18]; xor ebx, ebx
 FAST_STEPS = 24
 
+# boot straight to the title (found with tools/re/boot_patch.py): the title task (0x2B4590) first runs the copyright
+# screen (0x2B64E0 / 0x2B53E0, when 0x150AD0 says it's the first boot), then starts the title background layout at
+# sequence 8 (the long Sora sketch intro) and the menu at 0xC / 0xD (its fade in). The patches skip the copyright
+# screen and start both where a return to the title does (background 0x11, menu 0xE). (rva, original, new)
+INTRO_SKIP = ((0x2B463F, "74", "eb"),                        # je -> jmp: no copyright screen
+              (0x2B46EB, "418d7c24f4", "bf11000000"),        # lea edi, [r12-0xC] -> mov edi, 0x11: background
+              (0x2B4749, "ba0d000000", "ba0e000000"),        # mov edx, 0xD -> 0xE: menu
+              (0x2B4752, "ba0c000000", "ba0e000000"))        # mov edx, 0xC -> 0xE: menu
+
 # the cave (one page near the exe)
 C_SKIP, C_FAST, C_SOLO, C_COOP, C_MAGIC, C_RESULT = 0x00, 0x01, 0x08, 0x10, 0x18, 0x20
 C_SITE, C_LOOP, C_PAGE, C_PATH, C_CTOR = 0x40, 0x100, 0x200, 0x400, 0x480
@@ -159,6 +168,13 @@ class SavePage:
 
     def file_name(self, obj):
         return self.m.read(obj + SO_NAME, 0x20).split(b"\0")[0].decode(errors="replace").lstrip("\\/")
+
+    def skip_intro(self):
+        """boot straight to the title (INTRO_SKIP). Must be in before the title task starts (~8 s into boot);
+        harmless later (returning to the title takes the same path)."""
+        for rva, old, new in INTRO_SKIP:
+            if self.m.read(self.m.base + rva, len(old) // 2) == bytes.fromhex(old):
+                self.patch(self.m.base + rva, bytes.fromhex(new))
 
     # --- the hooks ------------------------------------------------------------------------------------------
     def site_original(self):
@@ -434,6 +450,7 @@ class SavePage:
         """until the game closes (or stop is set): install once it's booted, then watch L1 / R1 on the Load list"""
         stop = stop or threading.Event()
         try:
+            self.skip_intro()
             while not stop.is_set():
                 ok = self.install()
                 if ok:
@@ -468,11 +485,11 @@ def start(pid=None, log=print):
                 if not sp.m.base:
                     sp = None
                     raise OSError("the game isn't up yet")
-            except (RuntimeError, OSError) as e:
+            except Exception as e:                       # (incl. ctypes errors while the process is still starting)
                 if time.time() > end:
                     log(f"save page: {e}")
                     return
-                stop.wait(1)
+                stop.wait(0.1)                           # (soon: the intro skip must beat the title task)
         try:
             if sp:
                 sp.run(stop)
