@@ -1434,6 +1434,19 @@ class Launcher:
         except OSError:
             return False
 
+    def _start_save_page(self, pid):
+        """The co-op save page on the Load screen (save_page.py): runs on a thread for as long as the game does,
+        from the title screen on (main.py only starts once a save is loaded). One per game process."""
+        pages = self.__dict__.setdefault("_save_pages", {})
+        t = pages.get(pid)
+        if t and t.is_alive():
+            return
+        try:
+            import save_page
+            pages[pid] = save_page.start(pid, log=lambda s: self.root.after(0, self.write, s))[0]
+        except Exception as e:                          # never let it stop the launch
+            self.write(f"save page: {e}")
+
     def _do_launch(self, game_dir):
         """Actually launch the game exe and begin waiting for a save (main thread)."""
         local = getattr(self, "local_mode", tk.BooleanVar()).get()
@@ -1444,6 +1457,7 @@ class Launcher:
         existing_pid = getattr(self, "_game_pid", None)
         if local and existing_pid and self._pid_alive(existing_pid):
             self.write("KH2 already running (reusing existing window)")
+            self._start_save_page(existing_pid)
         elif not game_running() or local:
             try:
                 gp = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
@@ -1454,6 +1468,9 @@ class Launcher:
                 self.stop_btn.configure(state="disabled")
                 return
             self.write("Starting KH2" + (" (windowed)" if local else ""))
+            self._start_save_page(gp.pid)
+        else:
+            self._start_save_page(None)                 # (the game was already running: found by name)
         self.waiting_since = time.time()
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")

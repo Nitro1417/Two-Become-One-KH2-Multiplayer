@@ -12,3 +12,7 @@ tools/okhbuild_src/bin/
 stop_*.flag
 tools/tbo_exe_src/obj/
 tools/tbo_exe_src/bin/
+assets/coop_load/
+tools/re/*.txt
+tools/re/*.json
+tools/re/*.bin

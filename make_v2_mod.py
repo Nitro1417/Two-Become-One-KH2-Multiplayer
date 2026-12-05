@@ -530,6 +530,34 @@ def partner_costumes(data, out, roxas_mod, look, partner, clips_for):
 
 
 
+COOP_LOAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "coop_load")
+COOP_LOAD_FILES = ("menu/us/save.2ld", "remastered/menu/us/save.2ld/US_save_2ld0.png")
+
+
+def coop_load_tab(data, out):
+    """The Load screen's "Co-op" tab (beside the "Load" pill; L1 / R1 switch to the co-op saves, save_page.py):
+    the Load layout with the tab added and its HD texture with the "Co-op" text, built from the extracted game files
+    by coop_tab.py. A local prebuilt copy in assets/coop_load (not in git) is used instead if it's there.
+    Returns the mod assets text."""
+    if all(os.path.isfile(os.path.join(COOP_LOAD, *rel.split("/"))) for rel in COOP_LOAD_FILES):
+        for rel in COOP_LOAD_FILES:
+            dst = os.path.join(out, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(os.path.join(COOP_LOAD, *rel.split("/")), dst)
+    else:
+        try:
+            import coop_tab
+            coop_tab.build(data, out)
+        except (OSError, ValueError) as e:
+            print(f"No Co-op tab on the Load screen ({e}); L1 / R1 still switch to the co-op saves.")
+            return ""
+    text = ""
+    for rel in COOP_LOAD_FILES:
+        text += f"- name: {rel}\n  method: copy\n" + ("  platform: pc\n" if rel.startswith("remastered/") else "")
+        text += f"  source:\n  - name: {rel}\n"
+    return text
+
+
 def build(openkh, roxas_mod=None, partner="roxas", out_base=None):
     look = PARTNERS[partner]
     data = os.path.join(openkh, "data", "kh2")
@@ -571,6 +599,7 @@ def build(openkh, roxas_mod=None, partner="roxas", out_base=None):
             f"- name: obj/{MODEL}.mset\n  method: copy\n  source:\n  - name: obj/{MODEL}.mset\n"
 ) + apdx_text + costume_text
     text += forms_text
+    text += coop_load_tab(data, out)
     if partner == "sora":  # this PC's player is Roxas: his face on the HUD and his voice
         text += roxas_player_faces(data, out)
         text += roxas_player_voice(data, out)

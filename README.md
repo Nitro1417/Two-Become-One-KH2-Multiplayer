@@ -18,6 +18,7 @@ Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player 
 - **Revive system** — getting hit to 0 HP puts you in a KO state; your partner can revive you with Cure instead of a Game Over
 - **Drive Forms** — your partner's Drive forms appear on your screen
 - **Partner HUD** — the other player's HP gauge shows on your screen
+- **Co-op saves** — a second set of 99 save slots just for co-op, on a **Co-op** tab of the Load screen (see Controls); your solo saves are never touched
 - **Lobby** — both players see each other's character and readiness before starting; a countdown kicks off the run at the same time
 - **Themed launcher** — double-click `launcher.pyw` to start, no terminal needed; auto-updates when a new release is out
 
@@ -76,6 +77,10 @@ Then in OpenKH Mod Manager:
 | Key | Action |
 |-----|--------|
 | F6 | Teleport to the other player's location (if "Always travel together" is off) |
+| L1 / R1 (Load screen) | Switch between your normal saves (**Load**) and your co-op saves (**Co-op**) |
+| L2 / R2 (Load screen) | Page through the save slots (the game's own L1 / R1 paging, moved) |
+
+**Co-op saves:** they're kept in `KHIIFM_MP.png`, next to the game's own `KHIIFM_WW.png` in `Documents\My Games\KINGDOM HEARTS HD 1.5+2.5 ReMIX\Steam\<id>\`, and Steam Cloud syncs them like your normal saves. Load a save from the Co-op tab and every save you make in that run goes to the co-op slots. The Co-op tab only works when the game is started from the launcher. Without the launcher the Load screen still shows the tab, but L1 / R1 do nothing.
 
 ---
 
