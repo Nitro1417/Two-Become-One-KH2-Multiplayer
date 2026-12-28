@@ -358,13 +358,12 @@ class Launcher:
         self._title_photo    = None
         try:
             from PIL import Image, ImageTk, ImageDraw, ImageFont
-            import numpy as np, urllib.request
+            import urllib.request
             _cp = os.path.join(HERE, "crown_bronze.png")
             if os.path.exists(_cp):
                 _ci = Image.open(_cp).convert("RGBA").resize((62, 62), Image.LANCZOS)
-                _arr = np.array(_ci)
-                _arr[:, :, 3] = np.where(_arr[:, :, 3] > 80, 255, 0)
-                self._crown_photo = ImageTk.PhotoImage(Image.fromarray(_arr))
+                _ci.putalpha(_ci.getchannel("A").point(lambda v: 255 if v > 80 else 0))
+                self._crown_photo = ImageTk.PhotoImage(_ci)
             _kp = os.path.join(HERE, "keyblade_tbo.png")
             if os.path.exists(_kp):
                 _ki = Image.open(_kp).convert("RGBA")

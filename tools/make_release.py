@@ -19,9 +19,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 SKIP_DIRS = ("tools/ghidra/", "tools/ida/", "tools/re/", "build/", "dll/build/", "dll/out/")   # developer-only
 BUILT = ("dll/out/kh2coop.dll", "dll/out/make_labels", "tools/okhbuild")
-PY_SKIP = {"Lib/site-packages", "Lib/test", "Lib/idlelib/idle_test", "Lib/tkinter/test", "Doc", "include", "libs",
+PY_SKIP = {"Lib/site-packages", "Lib/test", "Lib/idlelib", "Lib/ensurepip", "Lib/venv", "Lib/pydoc_data",
+           "Lib/lib2to3", "Lib/tkinter/test", "Doc", "include", "libs",
            "Scripts", "Tools", "tcl/tix8.4.3"}
-PACKAGES = ["pywebview", "pillow", "numpy"]
+PACKAGES = ["pywebview", "pillow"]
+# Not needed by the player (left out to keep the zip small enough to send): Pillow's AVIF codec, the test modules.
+DROP = ("PIL/_avif.", "/tests/", "/__pycache__/", "DLLs/_test", "NEWS.txt")
 
 
 def git_files():
@@ -68,11 +71,14 @@ def main():
     copy_python(os.path.join(stage, "python"))
     print("python copied, packages installed")
     out = os.path.join(BUILD, f"TwoBecomeOne-{version}.zip")
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for top, _, fs in os.walk(stage):
             for f in fs:
                 full = os.path.join(top, f)
-                z.write(full, os.path.join("TwoBecomeOne", os.path.relpath(full, stage)))
+                rel = os.path.relpath(full, stage).replace("\\", "/")
+                if rel.startswith("python/") and any(d in "/" + rel for d in DROP):
+                    continue
+                z.write(full, "TwoBecomeOne/" + rel)
     print(f"{out}  {os.path.getsize(out) / 1e6:.0f} MB")
 
 

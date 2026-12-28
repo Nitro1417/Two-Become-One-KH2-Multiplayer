@@ -2618,12 +2618,13 @@ STATS_PTR = 0x5C0                # character object -> its stat slot
 
 def object_for_slot(mem, slot_addr):
     """The character object whose stat slot is slot_addr, found by scanning the character arena."""
-    import numpy as np
     lo, hi = ARENA
     raw = mem.read(mem.base + lo, hi - lo)
-    q = np.frombuffer(raw, dtype=np.uint64)
-    for i in np.nonzero(q == np.uint64(slot_addr))[0]:
-        obj = mem.base + lo + int(i) * 8 - STATS_PTR
-        if obj % 16 == 0:
+    want = slot_addr.to_bytes(8, "little")
+    at = raw.find(want)
+    while at >= 0:
+        obj = mem.base + lo + at - STATS_PTR
+        if at % 8 == 0 and obj % 16 == 0:
             return obj
+        at = raw.find(want, at + 1)
     return None

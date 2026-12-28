@@ -20,7 +20,6 @@ The layout ("load", type 0x1C) is LAYD with three SEQD sequences back to back; t
  animation groups (0x24); the records follow each other in that order.
 """
 import argparse, os, struct
-import numpy as np
 from PIL import Image
 
 LOAD_ENTRY = ("load", 0x1C)
@@ -45,21 +44,21 @@ FILES = {"layout": ("menu", "us", "save.2ld"),
 
 # --- the text art -----------------------------------------------------------------------------------------------
 def text_art(font_png, text="Co-op"):
-    sheet = np.array(Image.open(font_png).convert("RGBA"))
-    f = sheet.shape[1] / 2048                                         # the sheet's scale against 4x
+    sheet = Image.open(font_png).convert("RGBA")
+    f = sheet.width / 2048                                            # the sheet's scale against 4x
     cw, ch, top, bottom, gap = (round(v * f) for v in (CELL_W, CELL_H, TOP, BOTTOM, GAP))
     parts = []
     for c in text:
         r, col = GLYPHS[c]
-        g = sheet[r * ch + top:r * ch + bottom, col * cw:(col + 1) * cw]
-        cols = np.where((g[:, :, 3] > 20).any(0))[0]
-        parts.append(g[:, cols[0]:cols[-1] + 1])
-    out = np.zeros((bottom - top, sum(p.shape[1] for p in parts) + gap * (len(parts) - 1), 4), np.uint8)
+        g = sheet.crop((col * cw, r * ch + top, (col + 1) * cw, r * ch + bottom))
+        left, _, right, _ = g.getchannel("A").point(lambda v: 255 if v > 20 else 0).getbbox()  # the inked columns
+        parts.append(g.crop((left, 0, right, g.height)))
+    out = Image.new("RGBA", (sum(p.width for p in parts) + gap * (len(parts) - 1), bottom - top), (0, 0, 0, 0))
     x = 0
     for p in parts:
-        out[:, x:x + p.shape[1]] = p
-        x += p.shape[1] + gap
-    return Image.fromarray(out), f
+        out.paste(p, (x, 0))
+        x += p.width + gap
+    return out, f
 
 
 def texture(tex_png, font_png, out_png):
@@ -70,7 +69,7 @@ def texture(tex_png, font_png, out_png):
     if abs(f * 4 - k) > 1e-6:                                         # font and texture at different scales
         art = art.resize((round(art.width * k / (4 * f)), round(art.height * k / (4 * f))), Image.LANCZOS)
     x0, y0, x1, y1 = (round(v * k) for v in CELL)
-    if np.array(im.crop((x0, y0, x1, y1)))[:, :, 3].any():
+    if im.crop((x0, y0, x1, y1)).getchannel("A").getbbox():
         raise ValueError("the Load texture's free cell isn't empty (a mod already changed it?)")
     at = (x0, y0)
     if at[0] + art.width > x1 or at[1] + art.height > y1:
