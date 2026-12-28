@@ -1,4 +1,10 @@
-Open SETUP_V2.md and follow it step by step (both PCs need this same kh2coop folder).
-Short version: OpenKH Mods Manager (extract game data, Panacea, LuaBackend), Roxas Complete mod from GitHub
-(GeminiHero/Roxas-Complete-OpenKH), Python 3 with: python -m pip install numpy pillow pywebview, then build the co-op mod
-with make_v2_mod.py and start with "Two Become One.exe" (or launcher.pyw). The first start adds a desktop shortcut.
+Two Become One - KH2 Final Mix online co-op
+
+1. Keep this whole folder together (anywhere you like, e.g. your Desktop).
+2. Open "Two Become One.exe".
+3. Press INSTALL. It sets up everything the first time: OpenKH and Panacea, the game files it needs
+   (made from your own copy of KH2, about 10-20 minutes, once), the Roxas model mod and the co-op mod.
+   If Windows asks to allow ".NET Desktop Runtime", say yes.
+4. Press PLAY. The host picks Sora and the friend picks Roxas; use the lobby code to join each other.
+
+You need KINGDOM HEARTS HD 1.5+2.5 ReMIX on PC (Steam or Epic). Help and bug reports: the Discord button in the launcher.

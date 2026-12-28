@@ -150,7 +150,16 @@ def main():
                         c.ContextFlags = CONTEXT_AMD64 | 0x1F
                         k32.GetThreadContext(h, ctypes.byref(c))
                         rip = c.Rip - base
-                        if rip not in stacks:
+                        rng = os.environ.get("HWBP_RCX")   # "lo-hi" (hex): only calls with rcx in range, each
+                        if rng:                            # (rcx, return address) once
+                            lo, hi = (int(x, 16) for x in rng.split("-"))
+                            if lo <= (c.Rcx & 0xFFFFFFFF) <= hi or lo <= (c.Rdx & 0xFFFFFFFF) <= hi:
+                                ret = struct.unpack("<Q", m.read(c.Rsp, 8))[0] - base
+                                key = (c.Rcx & 0xFFFFFFFF, ret, c.Rdx & 0xFFFFFFFF)
+                                if key not in stacks:
+                                    stacks[key] = 1
+                                    print(f"call rcx={key[0]:#x} ret={ret:#x} rdx={c.Rdx:#x} r8={c.R8:#x}", flush=True)
+                        elif rip not in stacks:
                             rets = []
                             for chunk in range(0, 0x400, 0x40):
                                 try:
@@ -168,7 +177,8 @@ def main():
                             print(f"hit {rip:#x}  {stacks[rip][0]}\n    stack: {' '.join(rets)}", flush=True)
                         hits[rip] += 1
                         c.Dr6 = 0
-                        c.ContextFlags = CONTEXT_DEBUG_REGISTERS
+                        c.EFlags |= 0x10000   # RF: an execute breakpoint doesn't fire again on the same instruction
+                        c.ContextFlags = CONTEXT_DEBUG_REGISTERS | CONTEXT_CONTROL
                         k32.SetThreadContext(h, ctypes.byref(c))
                         k32.CloseHandle(h)
                     else:

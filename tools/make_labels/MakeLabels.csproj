@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The title's LOAD (CO-OP) label from the player's textures. Built by build.ps1; ImageSharp comes from OpenKH's Apps folder. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>MakeLabels</AssemblyName>
+    <RollForward>Major</RollForward>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OpenKhApps Condition="'$(OpenKhApps)' == ''">..\..\openkh\Apps</OpenKhApps>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SixLabors.ImageSharp"><HintPath>$(OpenKhApps)\SixLabors.ImageSharp.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

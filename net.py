@@ -57,7 +57,8 @@ GEAR_HEAL = struct.Struct("<4sHHHHH16sHBBBHH")  # ... and their latest heal for 
 SPELL_MAGIC = b"KH2M"
 SPELL = struct.Struct("<4sBBI")
 
-_KNOWN_MAGICS = {MAGIC, ENEMY_MAGIC, SYNC_MAGIC, PARTY_MAGIC, FOE_MAGIC, GEAR_MAGIC, SPELL_MAGIC}
+DLL_MAGIC = b"KH2D"  # dll_bridge.py: one raw packet of the in-game DLL, passed through as it is
+_KNOWN_MAGICS = {DLL_MAGIC, MAGIC, ENEMY_MAGIC, SYNC_MAGIC, PARTY_MAGIC, FOE_MAGIC, GEAR_MAGIC, SPELL_MAGIC}
 _RATE_WINDOW = 1.0   # seconds per rate-limit bucket
 _RATE_MAX    = 20    # max packets per window from an unknown source
 _SYNC_MAX    = 65536 # max bytes for a sync JSON payload
@@ -86,12 +87,14 @@ class Link:
         self.heal = None     # their latest heal for us: (count, HP, MP)
         self.party = None    # their Donald and Goofy: (room, [PARTY_ENTRY], when)
         self.foes = None     # (room, [(slot, entry, x, y, z, yaw, anim)], time received): the host's enemies
+        self.dll_in = []     # the other DLL's packets (dll_bridge.py), oldest first
         self.spells = []     # their new casts: (magic slot, room), oldest first; main.py empties it
         self._spell_seen = []    # the latest spell event numbers taken
         # Security state
         self._token: bytes | None = os.urandom(4) if host_ip is None else None
         self._blocked = 0    # packets dropped due to wrong token or non-peer source
         self._rate: dict = {}  # addr -> [count, window_start] for pre-connection rate limiting
+        self.heard_at = 0.0       # when a valid packet from the other player last arrived
         self._last_hello = 0.0   # joiner: time of last HELLO send (retries until token arrives)
         if host_ip is None:
             # The launcher's lobby uses this port until just before main.py starts: wait a moment for it to let go.
@@ -153,6 +156,10 @@ class Link:
             self.sock.sendto(SPELL.pack(self._xm(SPELL_MAGIC), event & 0xFF, slot & 0xFF, room & 0xFFFFFFFF),
                              self.peer)
 
+    def send_dll(self, payload: bytes) -> None:
+        if self.peer is not None:
+            self.sock.sendto(self._xm(DLL_MAGIC) + payload, self.peer)
+
     def send_sync(self, payload: bytes) -> None:
         if self.peer is not None:
             self.sock.sendto(self._xm(SYNC_MAGIC) + payload, self.peer)
@@ -165,7 +172,7 @@ class Link:
             self._last_hello = t
         while True:
             try:
-                data, addr = self.sock.recvfrom(4096)
+                data, addr = self.sock.recvfrom(65536)
             except (BlockingIOError, ConnectionResetError):
                 return
 
@@ -221,6 +228,7 @@ class Link:
 
             if self.peer is None:
                 self.peer = addr
+            self.heard_at = time.time()   # any valid packet from the other player (notify.Notices: joined / left)
             yield data
 
     def poll(self):
@@ -235,6 +243,9 @@ class Link:
         out = []
         while self.delayed and self.delayed[0][0] <= t:
             _, _, data = heapq.heappop(self.delayed)
+            if data[:4] == DLL_MAGIC:
+                self.dll_in.append(data[4:])
+                continue
             if data[:4] == SYNC_MAGIC:
                 try:
                     if len(data) - 4 <= _SYNC_MAX:

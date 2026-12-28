@@ -1,0 +1,61 @@
+title: "KH2 Coop"
+originalAuthor: "TCM-Murray + Claude"
+description: "Online co-op for KH2FM (in development). The first start of the game takes about 20 seconds more: before the opening logos, KH2 Coop makes its files (Roxas, the co-op labels, two motions) from your own copy of the game, and the game shows how far it is."
+assets:
+- name: dll/kh2coop.dll
+  method: copy
+  source:
+  - name: kh2coop.dll
+- name: dll/kh2coop.ini
+  method: copy
+  source:
+  - name: kh2coop.ini
+- name: dll/cutscene_moves.txt
+  method: copy
+  source:
+  - name: cutscene_moves.txt
+- name: coop_prepare/PrepareFiles.dll
+  method: copy
+  source:
+  - name: prepare/PrepareFiles.dll
+- name: coop_prepare/PrepareFiles.runtimeconfig.json
+  method: copy
+  source:
+  - name: prepare/PrepareFiles.runtimeconfig.json
+- name: coop_prepare/OpenKh.Kh2.dll
+  method: copy
+  source:
+  - name: prepare/OpenKh.Kh2.dll
+- name: coop_prepare/OpenKh.Common.dll
+  method: copy
+  source:
+  - name: prepare/OpenKh.Common.dll
+- name: coop_prepare/OpenKh.Imaging.dll
+  method: copy
+  source:
+  - name: prepare/OpenKh.Imaging.dll
+- name: coop_prepare/OpenKh.Ps2.dll
+  method: copy
+  source:
+  - name: prepare/OpenKh.Ps2.dll
+- name: coop_prepare/Xe.BinaryMapper.dll
+  method: copy
+  source:
+  - name: prepare/Xe.BinaryMapper.dll
+- name: coop_prepare/YamlDotNet.dll
+  method: copy
+  source:
+  - name: prepare/YamlDotNet.dll
+- name: coop_prepare/SixLabors.ImageSharp.dll
+  method: copy
+  source:
+  - name: prepare/SixLabors.ImageSharp.dll
+- name: 03system.bin
+  method: binarc
+  source:
+  - name: cmd
+    method: listpatch
+    type: List
+    source:
+    - name: cmd_other_sora.yml
+      type: cmd

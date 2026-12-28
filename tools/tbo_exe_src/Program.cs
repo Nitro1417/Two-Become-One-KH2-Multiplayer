@@ -39,6 +39,9 @@ static class Program
     static string FindPython(out bool viaPy)
     {
         viaPy = false;
+        // the release's own Python (tools/make_release.py): nothing for the player to install
+        string own = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "python", "pythonw.exe");
+        if (File.Exists(own)) return own;
         var path = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')
             .Where(p => p.Length > 0 && p.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) < 0).ToArray();
         foreach (var p in path)

@@ -37,6 +37,14 @@ $$(".nav-item").forEach((b) => b.addEventListener("click", () => show(b.dataset.
 function set(key, value) { cfg[key] = value; api.set(key, value); render(); }
 
 function render() {
+  const dll = cfg.dll_mode !== false;
+  if (dll) { cfg.role = cfg.play_as === "roxas" ? "join" : "host"; cfg.local_mode = false; }
+  $$(".py-only").forEach((e) => e.classList.toggle("hidden", dll));
+  $$(".dll-only").forEach((e) => e.classList.toggle("hidden", !dll));
+  $$(".char small").forEach((e) => { e.textContent = dll ? e.dataset.dll : e.dataset.py; });
+  $("#modeItem").textContent = dll ? "Use classic co-op (old)" : "Use in-game co-op (new)";
+  $("#tagline").textContent = dll ? "The host plays Sora, the friend plays Roxas. Same world, same enemies, shared progress."
+    : "Classic co-op. One plays Sora, the other plays Roxas.";
   $$(".char").forEach((b) => b.classList.toggle("active", b.dataset.char === cfg.play_as));
   $$("#segConn button").forEach((b) => b.classList.toggle("active", b.dataset.v === (cfg.local_mode ? "local" : "online")));
   $$("#segRole button").forEach((b) => b.classList.toggle("active", b.dataset.v === cfg.role));
@@ -57,7 +65,10 @@ $("#addrInput").addEventListener("input", (e) => set("address", e.target.value.t
 
 // ---------- actions ----------
 const act = (name) => api && api.action(name);
-$("#playBtn").addEventListener("click", () => act(last.busy ? "stop" : "start"));
+$("#playBtn").addEventListener("click", () => {
+  if (last.install && last.install.needed) { if (!last.install.busy) act("install"); return; }
+  act(last.busy ? "stop" : "start");
+});
 $("#lobbyBtn").addEventListener("click", () => act("lobby"));
 $("#readyBtn").addEventListener("click", () => act("ready"));
 $("#leaveBtn").addEventListener("click", () => act("leave"));
@@ -66,6 +77,11 @@ $("#pickFolder").addEventListener("click", () => act("folder"));
 $("#moreBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#moreMenu").classList.toggle("hidden"); });
 document.addEventListener("click", () => $("#moreMenu").classList.add("hidden"));
 $$("#moreMenu button").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.act === "mode") {
+    set("dll_mode", cfg.dll_mode === false);
+    toast(cfg.dll_mode ? "In-game co-op (new)" : "Classic co-op (old): both players must use it");
+    return;
+  }
   act(b.dataset.act);
   if (b.dataset.act !== "folder") show(b.dataset.act === "unpatch" ? "log" : "home");
 }));
@@ -99,6 +115,22 @@ function applyState(s) {
   play.disabled = s.busy ? s.stop.disabled : s.start.disabled;
   $("#statusText").textContent = s.status;
   $("#statusDot").className = "status-dot " + (s.connected ? "ok" : s.statusColor);
+  // one-click install: INSTALL until everything the player needs is in place
+  const inst = s.install || {};
+  $("#installBar").classList.toggle("hidden", !inst.busy);
+  if (inst.needed && !s.busy) {
+    $("#playText").textContent = inst.busy ? "INSTALLING" : "INSTALL";
+    play.disabled = !!inst.busy;
+    if (inst.busy) {
+      $("#statusText").textContent = inst.text + "  \u00b7  " + Math.round(inst.frac * 100) + "%";
+      $("#statusDot").className = "status-dot warn";
+      $("#installFill").style.width = Math.round(inst.frac * 100) + "%";
+    } else if (inst.noGame) {
+      $("#statusText").textContent = "KH2 not found: pick its folder in Settings";
+    } else if (s.statusColor !== "err") {
+      $("#statusText").textContent = "First time: INSTALL sets up everything (OpenKH, the mods, the game files)";
+    }
+  }
 
   // lobby
   btn($("#lobbyBtn"), s.lobbyBtn);
@@ -191,7 +223,8 @@ setTimeout(() => {
     update: { shown: false, text: "" }, log: [[1, "Two Become One launcher (preview)"]] };
   boot({
     init: async () => ({ play_as: "sora", role: "host", local_mode: false, code: "", address: "", name: "Nitro", run: "new",
-      share: true, adopt: true, enemy_sync: true, travel_together: false, hud: true, check_updates: true, version: "1.0.0",
+      share: true, adopt: true, enemy_sync: true, travel_together: false, dll_mode: true, dll_twin: true, dll_auto_limit: true, dll_diag: false,
+    dll_achievements: false, dll_dev_logs: true, hud: true, check_updates: true, version: "1.0.0",
       version_txt: "", relay: true, discord: "", repo: "Nitro1417/Two-Become-One-KH2-Multiplayer", game_dir: "" }),
     state: async () => { const s = { ...st }; st.log = []; return s; },
     set: () => {}, action: () => {}, news: async () => [], open_url: () => {}, open_folder: () => {}, minimize: () => {}, close: () => {},

@@ -35,6 +35,7 @@ MASK_FN = 0x29F210
 
 # cave layout
 C_MSG, C_DISPATCH, C_NAME, C_DESC, C_TABLE, C_PARTNER, C_MAGIC = 0x000, 0x080, 0x100, 0x140, 0x200, 0x3F0, 0x3F8
+C_PREV = 0x3E8          # GetMessage's bytes before us (another hook's jmp, e.g. config_menu.py's, or the original)
 MAGIC = b"KH2SHOP1"
 CAVE_SIZE = 0x1000
 
@@ -93,24 +94,28 @@ class ShopMenu:
 
     def install(self):
         mem = self.mem
-        cur = mem.read(self._at(GET_MESSAGE), 5)
+        cur = mem.read(self._at(DISPATCH), 5)
         if cur[0] == 0xE9:   # left in by an earlier run that was killed: take over its cave
-            cave = self._at(GET_MESSAGE) + 5 + struct.unpack("<i", cur[1:])[0] - C_MSG
+            cave = self._at(DISPATCH) + 5 + struct.unpack("<i", cur[1:])[0] - C_DISPATCH
             if mem.read(cave + C_MAGIC, 8) == MAGIC:
                 self.cave, self.installed = cave, True
                 self.log("shop menu: already patched, reusing it")
                 return True
-            self.log("shop menu: GetMessage is patched by something else; not adding Buy for Partner")
+            self.log("shop menu: the shop code is patched by something else; not adding Buy for Partner")
             return False
         problems = [hex(s) for s, o, _ in SMALL if mem.read(self._at(s), len(o) // 2) != bytes.fromhex(o)]
         problems += [hex(s) for s, o, _ in LEAS if mem.read(self._at(s), 7) != bytes.fromhex(o)]
-        for site, orig in ((GET_MESSAGE, GET_MESSAGE_ORIGINAL), (DISPATCH, DISPATCH_ORIGINAL), (GATE, GATE_ORIGINAL)):
+        for site, orig in ((DISPATCH, DISPATCH_ORIGINAL), (GATE, GATE_ORIGINAL)):
             if mem.read(self._at(site), len(orig)) != orig:
                 problems.append(hex(site))
+        prev = mem.read(self._at(GET_MESSAGE), 5)    # (another hook there, e.g. config_menu.py's: we go first, then it)
+        if prev != GET_MESSAGE_ORIGINAL and prev[0] != 0xE9:
+            problems.append(hex(GET_MESSAGE))
         if problems:
             self.log("shop menu: unexpected game code at " + ", ".join(problems) + "; not adding Buy for Partner")
             return False
         self.cave = alloc_near(mem, self._at(GET_MESSAGE), CAVE_SIZE)
+        mem.write(self.cave + C_PREV, prev)
         self._fill_cave()
         AnimHook._patch(self, self._writes())
         self.installed = True
@@ -122,8 +127,10 @@ class ShopMenu:
             return
         writes = [(self._at(s), bytes.fromhex(o)) for s, o, _ in SMALL]
         writes += [(self._at(s), bytes.fromhex(o)) for s, o, _ in LEAS]
-        writes += [(self._at(GET_MESSAGE), GET_MESSAGE_ORIGINAL), (self._at(DISPATCH), DISPATCH_ORIGINAL),
-                   (self._at(GATE), GATE_ORIGINAL)]
+        writes += [(self._at(DISPATCH), DISPATCH_ORIGINAL), (self._at(GATE), GATE_ORIGINAL)]
+        cur = self.mem.read(self._at(GET_MESSAGE), 5)
+        if cur == b"\xE9" + rel32(self._at(GET_MESSAGE) + 5, self.cave + C_MSG):   # (only if we're still first in line)
+            writes.append((self._at(GET_MESSAGE), self.mem.read(self.cave + C_PREV, 5)))
         AnimHook._patch(self, writes)   # (the cave stays: a thread may still be on its way out of it)
         self.installed = False
 
@@ -158,8 +165,12 @@ class ShopMenu:
         a.j32(b"\x0F\x84", "name")
         a.raw(b"\x3D" + struct.pack("<I", MSG_DESC))         # cmp eax, MSG_DESC
         a.j32(b"\x0F\x84", "desc")
-        a.raw(GET_MESSAGE_ORIGINAL)                          # mov [rsp+8], rbx
-        a.rip(b"\xE9", self._at(GET_MESSAGE) + 5)            # jmp back
+        prev = mem.read(cave + C_PREV, 5)
+        if prev[0] == 0xE9:                                  # the hook before us (config_menu.py's)
+            a.rip(b"\xE9", self._at(GET_MESSAGE) + 5 + struct.unpack("<i", prev[1:])[0])
+        else:
+            a.raw(GET_MESSAGE_ORIGINAL)                      # mov [rsp+8], rbx
+            a.rip(b"\xE9", self._at(GET_MESSAGE) + 5)        # jmp back
         a.label("name")
         a.rip(b"\x48\x8D\x05", cave + C_NAME)                # lea rax, [name]
         a.raw(b"\xC3")

@@ -1,0 +1,57 @@
+# Characters placed by hand in story cutscenes (KH2 Coop, TODO 5.42). Both PCs need the same file.
+# One line per scene and character, for the whole scene, or with two frame numbers for one camera shot only:
+#
+#   scene  character  side  forward  up  turn
+#   scene  character  side  forward  up  turn  from  to
+#   scene  closeup  sora | roxas
+#   scene  roxas  play  body | closeup  from  to  animation  side  forward  turn  side  forward
+# A character's line can end with the word mirror: left and right swapped, so it looks the other way.
+# The word hide instead of the four numbers: the character isn't shown (with from and to: not in that shot).
+#
+# scene      as the log names it: tt_event_802
+# character  roxas (the other player's), sora (the scene's own), or a model name: P_EX030 is Goofy, P_EX020 Donald
+# side       to the character's side, forward the way it faces, up into the air, in game units; roxas counts from
+#            Sora's spot (his automatic spot is 90 0 0 0), everyone else from their own
+# turn       degrees added to the way it faces
+#
+# from, to   the shot's first frame, and the frame it ends before; the shot's line replaces the whole scene's there
+# closeup    who the scene's close-ups show, alone; no such line: both
+# play       Roxas in another of Sora's cutscene animations for these frames, on his body or his close-up model. Make these
+#            lines with the cutscene editor ("Animation..."): the five numbers keep him where he stood as it begins
+#
+# No line: the game's own place, and Roxas at his automatic spot. Lines count only while the other player is connected.
+# The file is read again at every scene start.
+tt_event_802 roxas 52 -82 0 0
+tt_event_806 P_EX020 27 2 0 0
+tt_event_806 roxas 19 16 0 0
+tt_event_806 sora -13 4 0 0
+tt_event_806 P_EX030 15 0 0 -10
+tt_event_806 P_EX020 -84 -40 0 20 6338 6469
+tt_event_806 P_EX030 40 20 0 -10 6338 6469
+tt_event_806 P_EX030 hide 6469 6800
+tt_event_806 roxas 39 24 0 0 6338 6469
+tt_event_806 sora -43 -8 0 0 6469 6800
+tt_event_002 roxas -47 -57 0 16 mirror
+tt_event_002 P_EX030 0 0 0 0
+tt_event_002 P_EX020 0 0 0 20 582 943
+tt_event_002 P_EX020 37 -45 0 85 943 1189
+tt_event_002 P_EX020 39 -94 0 0 3205 3376
+tt_event_002 P_EX030 -19 -7 0 0 3205 3376
+tt_event_002 roxas 391 127 0 -15 0 101
+tt_event_002 roxas -90 -50 0 0 101 235
+tt_event_002 roxas 1145 390 0 -40 235 582
+tt_event_002 roxas 1309 601 0 -50 582 943
+tt_event_002 roxas 1489 2779 0 -120 943 1189
+tt_event_002 roxas 96 -82 0 30 1189 1563 mirror
+tt_event_002 roxas -81 -56 0 30 1563 1720
+tt_event_002 roxas 95 -55 0 -25 2397 2540
+tt_event_002 roxas hide 2655 2741
+tt_event_002 roxas 91 0 0 0 2816 3205 mirror
+tt_event_002 roxas 33 -124 0 6 3205 3376 mirror
+tt_event_002 roxas 22 -142 0 16 3523 3651 mirror
+tt_event_002 roxas -65 93 0 -4 3651 3771 mirror
+tt_event_002 roxas -65 93 0 -4 4006 4107 mirror
+tt_event_002 sora -19 13 0 0 3523 3651
+tt_event_002 roxas play body 2465 2540 anm_ex/EEX00018E 2.2 8.3 0 2.6 7.9
+tt_event_002 roxas play closeup 943 1189 anm_tt/ETT00203E 31.6 1896.6 -1.1 31 1896.4
+tt_event_007 roxas 41 -50 0 0 0 270 mirror

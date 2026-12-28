@@ -172,6 +172,13 @@ class WebLauncher(L.Launcher):
         self.share, self.adopt = Var(value=s["share"]), Var(value=s["adopt"])
         self.enemy_sync, self.together = Var(value=s["enemy_sync"]), Var(value=s["travel_together"])
         self.hud, self.check_updates = Var(value=s["hud"]), Var(value=s.get("check_updates", True))
+        self.dll_mode = Var(value=s.get("dll_mode", True))
+        import dll_mode as _dm
+        for _k, (_ini, _d) in _dm.PLAYER_OPTIONS.items():   # the DLL's own options (kh2coop_player.ini)
+            setattr(self, _k, Var(value=s.get(_k, _d)))
+        if self.dll_mode.get():   # DLL mode: the host is Sora and the friend Roxas; online only (for now)
+            self.role.set("join" if self.play_as.get() == "roxas" else "host")
+            self.local_mode.set(False)
         self.status = Var(value="Ready to play")
         self.status_color, self.note_color = "info", "info"
         self.lobby_btn, self.ready_btn, self.leave_btn = Widget("Host lobby"), Widget("Ready", True), Widget("Leave", True)
@@ -180,6 +187,9 @@ class WebLauncher(L.Launcher):
         self._update_lbl, self._update_banner = Widget(""), Widget(shown=False)
         self.adopt_box, self._addr_row, self.address_entry = Widget(), Widget(), Widget()
         self.log_lines, self.log_seq = [], 0
+        # one-click install (installer.py): what's missing, and the running install's progress
+        self.install_todo, self.install_checked, self.installing = None, 0.0, False
+        self.install_text, self.install_frac = "", 0.0
         self._sync_role()
         self.root.after(200, self.tick)
         if L.GITHUB_REPO and s.get("check_updates", True):
@@ -216,6 +226,50 @@ class WebLauncher(L.Launcher):
         elif d:
             self.set_status(f"That folder doesn't have {L.GAME_EXE}", L.S_ERR)
 
+    def _install_state(self):
+        """What the INSTALL button needs: checked again every few seconds (file checks only)."""
+        if not self.installing and time.time() - self.install_checked > 4:
+            self.install_checked = time.time()
+            game = L.find_game_dir(self.settings.get("game_dir", ""))
+            if not game:
+                self.install_todo = ["game"]
+            else:
+                try:
+                    import installer
+                    self.install_todo = installer.missing(game) if self.dll_mode.get() else []
+                except Exception:
+                    self.install_todo = []
+        return {"needed": bool(self.install_todo) or self.installing, "busy": self.installing,
+                "noGame": self.install_todo == ["game"], "text": self.install_text, "frac": self.install_frac}
+
+    def run_install(self):
+        if self.installing:
+            return
+        game = L.find_game_dir(self.settings.get("game_dir", ""))
+        if not game:
+            self.set_status("Pick the KH2 folder first: Settings > Game folder", L.S_ERR)
+            return
+        import installer
+        self.installing, self.install_text, self.install_frac = True, "Starting the install", 0.0
+        self.write("Install: " + (", ".join(installer.missing(game)) or "nothing missing"))
+
+        def report(text, frac):
+            if text != self.install_text:
+                self.write(f"Install: {text}")
+            self.install_text, self.install_frac = text, frac
+
+        def work():
+            why = installer.install(game, report)
+            def done():
+                self.installing, self.install_checked = False, 0.0
+                if why:
+                    self.write(f"Install: {why}")
+                    self.set_status(why, L.S_ERR)
+                else:
+                    self.set_status("Installed: press Play", L.S_OK)
+            self.root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
+
     def state(self, since):
         busy = bool(self.proc or self.waiting_since)
         tag, url = getattr(self, "_update_info", (None, None))
@@ -231,6 +285,7 @@ class WebLauncher(L.Launcher):
             "showCode": self._addr_row.shown, "adoptDisabled": self.adopt_box.disabled,
             "update": {"tag": tag, "text": self._update_lbl.text.strip(), "shown": self._update_banner.shown},
             "log": [l for l in self.log_lines if l[0] > since],
+            "install": self._install_state(),
         }
 
 
@@ -238,7 +293,9 @@ class WebLauncher(L.Launcher):
 SETTING_VARS = {"play_as": "play_as", "role": "role", "local_mode": "local_mode", "code": "_code_var",
                 "address": "address", "name": "name", "run": "run", "share": "share", "adopt": "adopt",
                 "enemy_sync": "enemy_sync", "travel_together": "together", "hud": "hud",
-                "check_updates": "check_updates"}
+                "check_updates": "check_updates", "dll_mode": "dll_mode",
+                "dll_twin": "dll_twin", "dll_auto_limit": "dll_auto_limit", "dll_diag": "dll_diag",
+                "dll_achievements": "dll_achievements", "dll_dev_logs": "dll_dev_logs"}
 
 
 def on_loop(fn, *args, wait=False):
@@ -271,7 +328,12 @@ class Api:
     def set(self, key, value):
         def do():
             getattr(app, SETTING_VARS[key]).set(value)
-            if key in ("role", "local_mode", "share"):
+            if key.startswith("dll_"):
+                app.settings[key] = value
+            if app.dll_mode.get() and key in ("play_as", "dll_mode"):   # Sora hosts, Roxas joins
+                app.role.set("join" if app.play_as.get() == "roxas" else "host")
+                app.local_mode.set(False)
+            if key in ("role", "local_mode", "share", "play_as", "dll_mode"):
                 app._sync_role()
             if key in ("play_as", "run", "name"):
                 app._lobby_changed()
@@ -281,7 +343,7 @@ class Api:
     def action(self, name):
         fn = {"start": app.start, "stop": app.stop, "echo": app.echo_test, "lobby": app.open_lobby,
               "ready": app.toggle_ready, "leave": app.leave_lobby, "mods": app.open_mods_manager,
-              "unpatch": app.unpatch, "update": app.do_update}.get(name)
+              "unpatch": app.unpatch, "update": app.do_update, "install": app.run_install}.get(name)
         if fn:
             on_loop(fn)
         elif name == "folder":

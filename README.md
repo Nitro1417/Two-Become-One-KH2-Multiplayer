@@ -109,3 +109,16 @@ To release an update (for the host/developer): push your changes, then create a 
 - This mod is for the **PC/Steam** version only (Kingdom Hearts HD 1.5+2.5 ReMIX)
 - Both players need a copy of the game
 - Tested on KH2 Final Mix; other games in the collection are not supported
+
+---
+
+## Credits
+
+- **[Kingdom Hearts II Co-op Multiplayer](https://github.com/TCM-Murray/Kingdom-Hearts-II-Coop-Multiplayer)** by TCM-Murray (GPL-3.0). The two projects were started independently at about the same time (theirs in early October 2026, this one on October 12, 2026). Where this project uses code or research from theirs, that file says so, and their copyright and license notices are kept.
+- **[OpenKH](https://github.com/OpenKH/OpenKh)**: the Mods Manager and the KH2 file-format work this mod builds on.
+
+## License
+
+Two Become One is free software under the **GNU General Public License v3.0** (see [`LICENSE`](LICENSE)): you can use, change and share it, and anything built from it must stay open under the same license.
+
+Kingdom Hearts II and its files belong to Square Enix and Disney. This project contains none of the game's files: the mod builds what it needs on each player's PC from their own copy of the game.

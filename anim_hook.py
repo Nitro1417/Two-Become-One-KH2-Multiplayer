@@ -324,6 +324,18 @@ CAST_MAGIC, RELEASE_MAGIC = 0x3A9DD0, 0x3C6150   # (character, magic command id)
 SPELL_HELD = 0xDA0             # character: the {spell, caster} handles of its latest cast, until it's released
 SPELL_REQ, SPELL_COUNT, SPELL_DELAY, SPELL_CASTS, SPELL_RELEASES = 0x00, 0x04, 0x08, 0x0C, 0x10   # u32 each
 SPELL_CODE, SPELL_CAVE_SIZE = 0x40, 0x1000
+# The game's top-left INFORMATION bar ('Obtained ...'), for our own notices (notify.InfoBar): exe+0x17B710(text) shows
+# a text in the game's encoding (TCM-Murray's VERIFIED_OFFSETS kInfoBar; same exe). INFO_CODE, called at the start of
+# patch 2 (any character's AnimUpdate, so it runs with no partner in the room too), shows INFO_TEXT once INFO_REQ is
+# set, only when it's safe (TCM-Murray's checks, scene_sync.cpp HudTakesBar): in the field (exe+0x9BA8D0), the bar
+# object made (exe+0xABE828; 0 in Gummi mode), and the current HUD layer (exe+0xABCD20) not the menus' (exe+0xABCDF0)
+# with its task list not freed (first word 0xEFACCAFEEFACCAFE): a bar opened then crashed at exe+0x14F79A (their
+# F666, F1550). Not in the frame a room load starts either (crash exe+0x16AA77): notify.InfoBar waits for a settled room.
+INFO_REQ, INFO_SHOWN = 0x14, 0x18     # u32 each (in the spell cave)
+INFO_CODE, INFO_TEXT, INFO_TEXT_SIZE = 0x400, 0x800, 0x100
+INFO_BAR, IN_FIELD, INFO_BAR_OBJ, HUD_SYSTEM, HUD_MENU_LAYER = 0x17B710, 0x9BA8D0, 0xABE828, 0xABCD20, 0xABCDF0
+INFO_BAR_ORIGINAL = bytes.fromhex("4053 4883EC20 488BD9")
+FREED_FILL = 0xEFACCAFEEFACCAFE
 MAGIC_TABLE, MAGIC_SLOTS, MAGIC_STEP = 0x2A23A80, 6, 0x50   # +0x48: the slot's magic data (+0x26 its command id)
 MENU_PATCHES = ((TL_SITE, TL_ORIGINAL), (TP_SITE, TP_ORIGINAL), (CHANGE_STAT, CS_ORIGINAL), (CHANGE_MP, CM_ORIGINAL),
                 (GZ_SITE, GZ_ORIGINAL), (AH_SITE, AH_ORIGINAL), (LH_SITE, LH_ORIGINAL), (BH_SITE, BH_ORIGINAL))
@@ -488,8 +500,57 @@ def build_spell_code(spell_cave, base):
     return a.done32()
 
 
+def build_info_code(spell_cave, base):
+    """INFO_CODE: show INFO_TEXT in the game's INFORMATION bar once INFO_REQ is set, when it's safe (see INFO_REQ)."""
+    a = Asm2(spell_cave + INFO_CODE)
+    a.rip(b"\x83\x3D", spell_cave + INFO_REQ, b"\x00")  # cmp dword [info_req], 0   (every update: cheap)
+    a.j32(b"\x0F\x85", "asked")
+    a.raw(b"\xC3")                                   # ret
+    a.label("asked")
+    a.raw(SAVE)
+    a.raw(b"\x53\x56\x57")                           # push rbx, rsi, rdi   (as CODE10: same depth in patch 2)
+    a.raw(b"\x48\x81\xEC\xA0\x00\x00\x00")           # sub rsp, 0xA0
+    for i in range(4):
+        a.raw(b"\x0F\x11" + bytes([0x84 + 8 * i, 0x24]) + struct.pack("<I", 0x60 + 16 * i))  # movups [rsp+..], xmmi
+    a.raw(b"\x48\xB8" + struct.pack("<Q", base + IN_FIELD))      # mov rax, in_field
+    a.raw(b"\x80\x38\x00")                           # cmp byte [rax], 0
+    a.j32(b"\x0F\x84", "done")
+    a.raw(b"\x48\xB8" + struct.pack("<Q", base + INFO_BAR_OBJ))  # mov rax, &bar
+    a.raw(b"\x48\x83\x38\x00")                       # cmp qword [rax], 0
+    a.j32(b"\x0F\x84", "done")
+    a.raw(b"\x48\xB8" + struct.pack("<Q", base + HUD_SYSTEM))    # mov rax, &layer
+    a.raw(b"\x48\x8B\x00")                           # mov rax, [rax]   (the current HUD layer)
+    a.raw(b"\x48\x85\xC0")                           # test rax, rax
+    a.j32(b"\x0F\x84", "done")
+    a.raw(b"\x48\xB9" + struct.pack("<Q", base + HUD_MENU_LAYER))  # mov rcx, menus' layer
+    a.raw(b"\x48\x39\xC8")                           # cmp rax, rcx
+    a.j32(b"\x0F\x84", "done")
+    a.raw(b"\x48\x8B\x00")                           # mov rax, [rax]   (its task list)
+    a.raw(b"\x48\x85\xC0")                           # test rax, rax
+    a.j32(b"\x0F\x84", "done")
+    a.raw(b"\x48\x8B\x00")                           # mov rax, [rax]   (its first word)
+    a.raw(b"\x48\xB9" + struct.pack("<Q", FREED_FILL))  # mov rcx, freed fill
+    a.raw(b"\x48\x39\xC8")                           # cmp rax, rcx
+    a.j32(b"\x0F\x84", "done")
+    a.rip(b"\xC7\x05", spell_cave + INFO_REQ, b"\x00\x00\x00\x00")  # mov dword [info_req], 0
+    a.rip(b"\x48\x8D\x0D", spell_cave + INFO_TEXT)    # lea rcx, [info_text]
+    a.raw(b"\x48\xB8" + struct.pack("<Q", base + INFO_BAR))
+    a.raw(b"\xFF\xD0")                               # call rax   (the INFORMATION bar)
+    a.rip(b"\xFF\x05", spell_cave + INFO_SHOWN)      # inc dword [info_shown]
+    a.label("done")
+    for i in range(4):
+        a.raw(b"\x0F\x10" + bytes([0x84 + 8 * i, 0x24]) + struct.pack("<I", 0x60 + 16 * i))  # movups xmmi, [rsp+..]
+    a.raw(b"\x48\x81\xC4\xA0\x00\x00\x00")           # add rsp, 0xA0
+    a.raw(b"\x5F\x5E\x5B" + RESTORE)                 # pop rdi, rsi, rbx, then the rest
+    a.raw(b"\xC3")
+    return a.done32()
+
+
 def build_anim_update_patch(cave, target, set_motion, change_stat=None, spell_cave=None):
     a = Asm2(cave + CODE2)
+    # --- our notices in the INFORMATION bar (INFO_CODE), from any character's update ---
+    if spell_cave is not None:
+        a.rip(b"\xE8", spell_cave + INFO_CODE)                # call show_info   (returns at once with none asked)
     # --- follower: if a new animation is pending for it, call SetMotion(controller, index2); run its AnimUpdate;
     # then give it the world matrix the Lua script parked at KEYMAT (after the game's own rebuild) ---
     a.rip(b"\x48\x3B\x0D", cave + CTRL2)             # cmp rcx, [ctrl2]
@@ -1758,6 +1819,13 @@ class AnimHook:
         self.spell_cave = alloc_near(self.mem, self.anim_update, SPELL_CAVE_SIZE)
         self.mem.write(self.spell_cave, struct.pack("<IIIII", 0, 0, 8, 0, 0))
         self.mem.write(self.spell_cave + SPELL_CODE, build_spell_code(self.spell_cave, self.mem.base))
+        if self.mem.read(self.mem.base + INFO_BAR, len(INFO_BAR_ORIGINAL)) == INFO_BAR_ORIGINAL:
+            info = build_info_code(self.spell_cave, self.mem.base)
+            assert INFO_CODE + len(info) <= INFO_TEXT
+            self.mem.write(self.spell_cave + INFO_CODE, info)
+        else:   # (another version of the game: no notices, patch 2's call just returns)
+            self.mem.write(self.spell_cave + INFO_CODE, b"\xC3")
+            self.info_off = True
         code1, code2 = self.code()
         code4 = build_create_weapon(self.cave, self.mem.base)
         code5 = build_queue_weapon_files(self.cave, self.mem.base)
@@ -2236,6 +2304,25 @@ class AnimHook:
         if v:
             self.mem.write(self.cave + SELF_HEAL, struct.pack("<i", 0))
         return v
+
+    def info(self, text):
+        """Show `text` (game encoding, 0-terminated; notify.info_text) in the INFORMATION bar at the next safe frame.
+        False while an earlier one is still waiting."""
+        if not self.spell_cave or getattr(self, "info_off", False) or \
+                struct.unpack("<I", self.mem.read(self.spell_cave + INFO_REQ, 4))[0]:
+            return False
+        self.mem.write(self.spell_cave + INFO_TEXT, text[:INFO_TEXT_SIZE - 1] + b"\0")
+        self.mem.write(self.spell_cave + INFO_REQ, struct.pack("<I", 1))
+        return True
+
+    def info_shown(self):
+        """How many of our notices the game has shown (INFO_SHOWN)."""
+        return struct.unpack("<I", self.mem.read(self.spell_cave + INFO_SHOWN, 4))[0] if self.spell_cave else 0
+
+    def info_cancel(self):
+        """Drop a notice still waiting (e.g. when leaving the game)."""
+        if self.spell_cave:
+            self.mem.write(self.spell_cave + INFO_REQ, struct.pack("<I", 0))
 
     def downed(self):
         return struct.unpack("<I", self.mem.read(self.cave + DOWNED, 4))[0] != 0

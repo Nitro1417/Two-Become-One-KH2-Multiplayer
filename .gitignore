@@ -16,3 +16,9 @@ assets/coop_load/
 tools/re/*.txt
 tools/re/*.json
 tools/re/*.bin
+build/
+openkh/
+tools/make_labels/obj/
+tools/make_labels/bin/
+tools/ghidra/decompiled.txt
+tools/ghidra/labels.txt

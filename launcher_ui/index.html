@@ -53,7 +53,7 @@
   <section class="hero">
     <div class="eyebrow">Kingdom Hearts II Final Mix &middot; Online Co-op</div>
     <h1 class="title">Two Become One</h1>
-    <p class="tagline">One plays Sora, the other plays Roxas. Same world, same enemies, shared progress.</p>
+    <p class="tagline" id="tagline">One plays Sora, the other plays Roxas. Same world, same enemies, shared progress.</p>
   </section>
 
   <section class="setup">
@@ -62,16 +62,16 @@
       <div class="chars">
         <button class="char sora" data-char="sora">
           <img class="portrait" src="sora_medal.png" alt="">
-          <span class="char-text"><b>Sora</b><small>Keyblade's Chosen</small></span>
+          <span class="char-text"><b>Sora</b><small data-py="Keyblade's Chosen" data-dll="Hosts the game">Keyblade's Chosen</small></span>
         </button>
         <button class="char roxas" data-char="roxas">
           <img class="portrait" src="roxas_medal.png" alt="">
-          <span class="char-text"><b>Roxas</b><small>Nobody</small></span>
+          <span class="char-text"><b>Roxas</b><small data-py="Nobody" data-dll="Joins the host">Nobody</small></span>
         </button>
       </div>
     </div>
 
-    <div class="row">
+    <div class="row py-only">
       <div class="block">
         <div class="label">Connection</div>
         <div class="seg" id="segConn">
@@ -96,15 +96,19 @@
         <svg viewBox="0 0 24 24"><path d="m6.5 9 5.5 5.5L17.5 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <div class="menu hidden" id="moreMenu">
-        <button data-act="echo">Solo echo test</button>
+        <button data-act="mode" id="modeItem">Use classic co-op (old)</button>
+        <button data-act="echo" class="py-only">Solo echo test</button>
         <button data-act="mods">Open Mods Manager</button>
         <button data-act="folder">Set game folder&hellip;</button>
-        <button data-act="unpatch">Remove leftover patches</button>
+        <button data-act="unpatch" class="py-only">Remove leftover patches</button>
       </div>
     </div>
+    <div class="status-col">
     <div class="status">
       <span class="status-dot" id="statusDot"></span>
       <span id="statusText">Ready to play</span>
+    </div>
+    <div class="install-bar hidden" id="installBar"><div class="install-fill" id="installFill"></div></div>
     </div>
   </section>
 
@@ -157,15 +161,25 @@
       <input id="nameInput" maxlength="20" placeholder="Player" spellcheck="false">
     </div>
     <div class="toggles">
-      <label class="toggle"><input type="checkbox" data-key="share"><span class="sw"></span>
+      <label class="toggle dll-only"><input type="checkbox" data-key="dll_twin"><span class="sw"></span>
+        <span><b>Partner in cutscenes</b><small>Your partner stands next to you in story scenes</small></span></label>
+      <label class="toggle dll-only"><input type="checkbox" data-key="dll_auto_limit"><span class="sw"></span>
+        <span><b>Keep Auto Limit</b><small>Off: Auto Limit is unequipped on every save load</small></span></label>
+      <label class="toggle dll-only"><input type="checkbox" data-key="dll_diag"><span class="sw"></span>
+        <span><b>Connection panel</b><small>Ping, loss and enemies on screen from the start (F3 in game)</small></span></label>
+      <label class="toggle dll-only"><input type="checkbox" data-key="dll_achievements"><span class="sw"></span>
+        <span><b>Steam achievements</b><small>Allow achievements while co-op is set up</small></span></label>
+      <label class="toggle dll-only"><input type="checkbox" data-key="dll_dev_logs"><span class="sw"></span>
+        <span><b>Detailed logs</b><small>Bigger logs that help us fix bugs you report</small></span></label>
+      <label class="toggle py-only"><input type="checkbox" data-key="share"><span class="sw"></span>
         <span><b>Share progress</b><small>Story, chests, items and munny pickups</small></span></label>
-      <label class="toggle" id="adoptRow"><input type="checkbox" data-key="adopt"><span class="sw"></span>
+      <label class="toggle py-only" id="adoptRow"><input type="checkbox" data-key="adopt"><span class="sw"></span>
         <span><b>Start from the host's progress</b><small>Joining only: take the host's story, chests and items</small></span></label>
-      <label class="toggle"><input type="checkbox" data-key="enemy_sync"><span class="sw"></span>
+      <label class="toggle py-only"><input type="checkbox" data-key="enemy_sync"><span class="sw"></span>
         <span><b>Shared enemies</b><small>The host's game runs the enemies for both of you</small></span></label>
-      <label class="toggle"><input type="checkbox" data-key="travel_together"><span class="sw"></span>
+      <label class="toggle py-only"><input type="checkbox" data-key="travel_together"><span class="sw"></span>
         <span><b>Always travel together</b><small>Doors take you both (otherwise press F6 to meet up)</small></span></label>
-      <label class="toggle"><input type="checkbox" data-key="hud"><span class="sw"></span>
+      <label class="toggle py-only"><input type="checkbox" data-key="hud"><span class="sw"></span>
         <span><b>Partner HUD gauge</b><small>Their face, HP and MP next to yours</small></span></label>
       <label class="toggle"><input type="checkbox" data-key="check_updates"><span class="sw"></span>
         <span><b>Check for updates</b><small>Looks for a new release when the launcher opens</small></span></label>

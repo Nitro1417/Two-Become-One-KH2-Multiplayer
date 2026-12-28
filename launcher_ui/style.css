@@ -196,6 +196,10 @@ svg { width: 18px; height: 18px; fill: currentColor; }
 .status-dot.warn { background: var(--warn); box-shadow: 0 0 10px var(--warn); animation: pulse 1.2s infinite; }
 .status-dot.err { background: var(--err); box-shadow: 0 0 10px var(--err); }
 @keyframes pulse { 50% { opacity: .45; } }
+.status-col { display: flex; flex-direction: column; }
+.install-bar { width: 100%; max-width: 470px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; margin-top: 10px; }
+.install-fill { height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, var(--gold), var(--gold-hi));
+  box-shadow: 0 0 10px rgba(242,196,107,.6); transition: width .4s ease; }
 
 /* side */
 .side-title { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; font-weight: 700;

@@ -23,9 +23,9 @@ SETTINGS = os.path.join(HERE, "launcher.json")
 STOP_FLAG = os.path.join(HERE, "stop.flag")
 GAME_EXE = "KINGDOM HEARTS II FINAL MIX.exe"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: main.py runs without a console of its own
-DEFAULTS = {"role": "host", "play_as": "sora", "address": "", "share": True, "adopt": True, "enemy_sync": True,
+DEFAULTS = {"dll_mode": True, "role": "host", "play_as": "sora", "address": "", "share": True, "adopt": True, "enemy_sync": True,
             "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True,
-            "local_mode": False}
+            "local_mode": False, "game_options": []}
 GO_GRACE = 1.5   # seconds the host's lobby keeps sending after the countdown, before main.py may take the port
 
 # Set to "yourhost:7420" after deploying relay_server.py for lobby-code mode (no port forwarding).
@@ -896,6 +896,7 @@ class Launcher:
         self.adopt        = tk.BooleanVar(value=self.settings["adopt"])
         self.enemy_sync   = tk.BooleanVar(value=self.settings["enemy_sync"])
         self.together     = tk.BooleanVar(value=self.settings["travel_together"])
+        self.dll_mode     = tk.BooleanVar(value=self.settings.get("dll_mode", True))
         self.hud          = tk.BooleanVar(value=self.settings["hud"])
         self.check_updates = tk.BooleanVar(value=self.settings.get("check_updates", True))
 
@@ -934,6 +935,7 @@ class Launcher:
         sec_lbl("GAMEPLAY")
         self._kh_check(w, "Always travel together  (instead of F6 to meet up)", self.together)
         self._kh_check(w, "Show the other player's HP gauge on my HUD", self.hud)
+        self._kh_check(w, "In-game DLL mode  (new co-op engine, testing: both players must use it)", self.dll_mode)
 
         # ── APP ─────────────────────────────────────────────────────────────
         divider()
@@ -1254,7 +1256,8 @@ class Launcher:
 
     # --- running main.py ----------------------------------------------------------------------------------
     def command(self):
-        cmd = [python_exe(), "-u", os.path.join(HERE, "main.py"), self.role.get()]
+        cmd = [python_exe(), "-u", os.path.join(HERE, "dll_bridge.py" if self.dll_mode.get() else "main.py"),
+               self.role.get()]
         if self.role.get() == "join":
             if self.local_mode.get():
                 cmd.append("127.0.0.1")
@@ -1262,6 +1265,9 @@ class Launcher:
                 # In P2P mode use the STUN-discovered host IP; fall back to typed address
                 p2p_ip = getattr(getattr(self, "lobby", None), "peer_public_ip", None)
                 cmd.append(p2p_ip or (self._code_var.get().strip() if RELAY_URL else self.address.get().strip()))
+        if self.dll_mode.get():   # (dll_bridge.py: the connection only; the DLL in the game does the rest)
+            pid = getattr(self, "_game_pid", None)
+            return cmd + (["--pid", str(pid)] if pid else [])
         cmd.append("--v2")
         cmd += ["--play-as", self.play_as.get()]
         if not self.share.get():
@@ -1397,6 +1403,59 @@ class Launcher:
         subprocess.Popen([mm_exe], cwd=os.path.dirname(mm_exe))
         return False, f"Mod list set for {name}: in the Mods Manager window press Build, then Start here again"
 
+    def _dll_launch(self, game_dir):
+        """DLL mode (background thread): install the DLL mod, Build if it changed, write the game's kh2coop.ini, then
+        start the game and the bridge at once (the DLL does the rest in the game: no save page, no Python patches)."""
+        import dll_mode
+        def fail(msg):
+            self.root.after(0, lambda: (self.write(f"DLL mode: {msg}"), self.set_status(msg, S_ERR),
+                                        self.start_btn.configure(state="normal")))
+        openkh = check_setup(game_dir, self.play_as.get())[2]
+        if not openkh:
+            return fail("Couldn't find the OpenKH folder")
+        try:
+            changed = dll_mode.install(openkh)
+        except (OSError, RuntimeError) as e:
+            return fail(str(e))
+        if changed:
+            if game_running():
+                return fail("Close KH2 first: the mod list changed and needs a Build")
+            self.root.after(0, lambda: self.set_status("DLL mode: building the mods...", S_WARN))
+            built, why = headless_build(openkh)
+            if not built:
+                return fail(f"Build failed ({why}): open the Mods Manager, press Build, then Start")
+        code = self._code_var.get().strip() if RELAY_URL else ""
+        try:
+            dll_mode.write_game_ini(game_dir, self.role.get(), code)
+            dll_mode.write_player_ini(game_dir, self.settings)
+        except OSError as e:
+            return fail(f"Couldn't write kh2coop.ini: {e}")
+        def go():
+            if not game_running():
+                try:
+                    self._game_pid = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir).pid
+                    self.write("Starting KH2 (DLL mode)")
+                except OSError as e:
+                    return fail(f"Couldn't start the game: {e}")
+            self.launch_main()
+            self.set_status("DLL mode: on the title screen pick LOAD (CO-OP), or NEW GAME > Co-op", S_WARN)
+        self.root.after(0, go)
+
+    def _dll_off(self, game_dir):
+        """Python mode: make sure the DLL can't load next to main.py's patches (both hook the same game code)."""
+        try:
+            import dll_mode
+            openkh = check_setup(game_dir, self.play_as.get())[2]
+            dll_mode.remove_game_ini(game_dir)
+            if openkh:
+                dll_mode.uninstall(openkh)
+                if not game_running():
+                    built_dll = os.path.join(openkh, "mod", "kh2", "dll", "kh2coop.dll")
+                    if os.path.exists(built_dll):
+                        os.remove(built_dll)
+        except OSError:
+            pass
+
     def _auto_fix_then_launch(self, game_dir):
         """Background thread: auto-enable mod + build, then continue launch."""
         play_as = self.play_as.get()
@@ -1432,6 +1491,20 @@ class Launcher:
             pages[pid] = save_page.start(pid, log=lambda s: self.root.after(0, self.write, s))[0]
         except Exception as e:                          # never let it stop the launch
             self.write(f"save page: {e}")
+        try:                                            # the co-op rows in the game's Config menu (Enemy HP, ...)
+            import game_options
+            opts = self.__dict__.setdefault("_game_options", {})
+            if not (opts.get(pid) and opts[pid].is_alive()):
+                opts[pid] = game_options.start(pid, log=lambda s: self.root.after(0, self.write, s),
+                                               saved=self.settings.get("game_options") or [],
+                                               save=lambda v: self.root.after(0, self._save_game_options, v))[0]
+        except Exception as e:
+            self.write(f"game options: {e}")
+
+    def _save_game_options(self, vals):
+        """a co-op row in the game's Config menu changed: keep it for next time"""
+        self.settings["game_options"] = list(vals)
+        self.save_settings()
 
     def _do_launch(self, game_dir):
         """Actually launch the game exe and begin waiting for a save (main thread)."""
@@ -1483,6 +1556,13 @@ class Launcher:
         if not game_dir:
             self.set_status("Couldn't find KH2: press \"Game folder...\" and pick the game's folder", S_ERR)
             return
+        if self.dll_mode.get():
+            self.save_settings()
+            self.start_btn.configure(state="disabled")
+            self.stop_btn.configure(state="disabled")
+            threading.Thread(target=self._dll_launch, args=(game_dir,), daemon=True).start()
+            return
+        self._dll_off(game_dir)
         # Same PC: both games share one build, always the Sora setup (_auto_fix_mods), so check against that one;
         # checking against Roxas's made this launcher see a fine setup and launch while the other one rebuilt.
         local = getattr(self, "local_mode", tk.BooleanVar()).get()
@@ -1714,6 +1794,7 @@ class Launcher:
                              share=self.share.get(),
                              adopt=self.adopt.get(), enemy_sync=self.enemy_sync.get(),
                              travel_together=self.together.get(), hud=self.hud.get(),
+                             dll_mode=self.dll_mode.get(),
                              name=self.name.get().strip(), run=self.run.get(),
                              check_updates=self.check_updates.get(),
                              local_mode=self.local_mode.get())

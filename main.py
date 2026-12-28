@@ -1004,10 +1004,18 @@ def loop(args, cfg, game, link, record):
                 sync.partner_mode = game.shop_menu.partner_mode
         except OSError as e:
             print(f"  [shared] shop menu: not added ({e})")
+    options = None  # the co-op Config rows (game_options.py): both players' alike (enemies are matched by max HP)
+    if isinstance(game, KH2Game) and game.apply:
+        from game_options import OptionSync
+        options = OptionSync(game.mem, link.send_sync, args.role, log=lambda m: print(f"  [options] {m}"))
     revive = None  # (v2) knocked out instead of Game Over while the other player is up and here; their Cure revives
     if args.v2 and isinstance(game, KH2Game) and game.apply and game.anim and not args.send_only:
         from revive import Revive
         revive = game.revive = Revive(game, link)
+    notices = None  # co-op notices in the game's own INFORMATION bar (notify.Notices): joined / left / down / up
+    if isinstance(game, KH2Game) and game.apply and game.anim and not args.send_only:
+        from notify import Notices
+        notices = Notices(game.anim.hook, "Sora" if args.play_as == "roxas" else "Roxas", log=game.anim.log)
     party = None  # Donald and Goofy shared: the Sora player's are the real ones (party_sync.py)
     if isinstance(game, KH2Game) and not args.no_party:
         from party_sync import PartySync
@@ -1064,6 +1072,17 @@ def loop(args, cfg, game, link, record):
             received += 1
             smoother.add(sender_ms, r_room, r_pos, r_rot, r_anim, recv)
             travel.theirs(r_room, sender_ms, smoother.offset())
+        if notices:
+            try:
+                notices.tick(room if mine else None, link, revive)
+            except OSError:
+                pass  # loading, or the game closed
+        if options:
+            link.sync_in[:] = [msg for msg in link.sync_in if not options.receive(msg)]
+            try:
+                options.tick()
+            except OSError:
+                pass
         if sync:
             for msg in link.sync_in:
                 sync.receive(msg)
