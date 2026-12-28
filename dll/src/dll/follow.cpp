@@ -67,6 +67,7 @@ std::uint64_t g_lastBlockedLog = 0;
 std::uint64_t g_hostSeenFrame = 0;  // frame of the newest host packet
 
 bool g_follow = false;
+bool g_free = false;  // free exploring (FREE_ROAM=1, Two Become One): our own doors pass, no auto-follow
 bool g_sceneLog = false;  // SCENE_LOG: log the game's own room changes (LogTransition)
 std::uint64_t g_frame = 0;
 // A move of our own the door lock refused, kept for a moment: when both games play the same cutscene
@@ -393,7 +394,7 @@ void __fastcall HookRequestTransition(const LocationPacket* p, std::uint32_t fad
         Request(&q, fade, mode, flag, extra);
         return;
     }
-    if (!g_lockDoors || !HostPresent() || sameRoom || hostRoom) {
+    if (g_free || !g_lockDoors || !HostPresent() || sameRoom || hostRoom) {
         Request(p, fade, mode, flag, extra);
         return;
     }
@@ -641,6 +642,8 @@ void FollowInit(bool host) {
         return;
     }
     g_lockDoors = EnvInt("KH2COOP_LOCK_DOORS", 1) == 1;
+    g_free = EnvInt("KH2COOP_FREE_ROAM", 1) == 1;
+    if (g_free) Log("follow: free exploring: our own doors go anywhere; the host's room is loaded only when we join (F6)");
     if (!g_lockDoors || !HookFunction(kRequestTransition, kRequestTransitionBytes, sizeof(kRequestTransitionBytes),
                                       reinterpret_cast<void*>(HookRequestTransition),
                                       reinterpret_cast<void**>(&g_request), "RequestTransition (door lock)")) {
@@ -671,6 +674,26 @@ void FollowOnHostLocation(std::uint8_t world, std::uint8_t room, std::uint8_t do
         g_givenUp = false;
         ReplayRefusedMove(world, room, false);
     }
+}
+
+// Free exploring: load this room now (F6, joining the other player). Both PCs. False (why) if not now.
+bool FollowGoTo(std::uint8_t world, std::uint8_t room, std::uint8_t door, const std::uint16_t programs[3],
+                const char** why) {
+    *why = FollowNotSafeNow();
+    if (*why) return false;
+    LocationPacket p {};
+    p.world = world;
+    p.room = room;
+    p.door = door;
+    p.map = programs[0];
+    p.btl = programs[1];
+    p.evt = programs[2];
+    auto request = g_request ? g_request : reinterpret_cast<PFN_RequestTransition>(ExeBase() + kRequestTransition);
+    g_asked = {p.world, p.room, g_frame, true};
+    request(&p, 1, 0, 0, 0);
+    Log("follow: joining the other player: loading 0x%02X/0x%02X (door 0x%02X, programs %u/%u/%u)", world, room, door,
+        p.map, p.btl, p.evt);
+    return true;
 }
 
 const char* FollowNotSafeNow() {
@@ -770,6 +793,10 @@ int FollowLoadNow(std::uint8_t world, std::uint8_t room, std::uint8_t door, cons
     g_givenUp = false;
     const bool ahead = g_ahead;
     g_ahead = false;
+    if (g_free && (world != ReadExe<std::uint8_t>(game::kNow) || room != ReadExe<std::uint8_t>(game::kNow + 1))) {
+        *why = "free exploring: the host's door doesn't take us along (F6 joins)";
+        return 0;
+    }
     if (ReplayRefusedMove(world, room, true)) return 1;  // our own event's move to the same room, a moment ago
     std::uint8_t ourWorld = ReadExe<std::uint8_t>(game::kNow), ourRoom = ReadExe<std::uint8_t>(game::kNow + 1);
     bool sameRoom = world == ourWorld && room == ourRoom;
@@ -932,6 +959,7 @@ void FollowFrame() {
     // the Bailey fight 80 s after the host closed its game).
     if (!HostPresent() || g_frame - g_hostSince < 30) return;
     bool sameRoom = g_hostWorld == world && g_hostRoom == room;
+    if (g_free && !sameRoom) return;  // free exploring: we go our own way; F6 joins (FollowGoTo)
     if (!HostAtSkip()) g_skipAhead = false, g_skipFromUntil = 0;  // it has settled elsewhere: the skip is over
     if (sameRoom && !g_owed && (g_givenUp || g_hostPrograms[0] == 0xFFFF || !OurProgramsDiffer())) return;
     if (g_owed && GameOverSyncPausePick()) return;  // the game's own Retry loads it

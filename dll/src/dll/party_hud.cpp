@@ -209,6 +209,7 @@ std::int32_t g_peerHp = -1;
 int g_peerDowned = -1;          // the downed state the copy's widget last showed (-1 = none yet)
 PFN_FaceLookup g_realFaceLookup = nullptr;
 int g_faceScale = 50;                              // percent of Sora's own face size
+int g_roxasFaceDy = 3;  // Two Become One: our Roxas face (a _RX body) this much lower in the copy's widget
 alignas(16) std::uint8_t g_smallFace[0x1000];      // the copy's scaled face layout (the widget keeps using it)
 std::uint32_t g_faceSwaps = 0;  // the peer HP the copy's widget last showed
 // The copy's gauge keeps the face it looked up until its next refresh (F804): the file the lookup read (the copy's
@@ -819,7 +820,7 @@ void ThirdInit() {
 // layout's origin, which the widget places in its ring) and its animations' moves left out, so every face sits where
 // Sora's does (his are 0; the prologue Roxas's 6 down, made for the big gauge, sank him into the ring: F1449). Null if
 // it doesn't look like one.
-void* ScaledFace(const std::uint8_t* src) {
+void* ScaledFace(const std::uint8_t* src, int dy = 0) {
     std::uint32_t h[12];
     std::memcpy(h, src, sizeof(h));
     if (h[0] != kSeqdMagic) return nullptr;
@@ -831,6 +832,8 @@ void* ScaledFace(const std::uint8_t* src) {
     for (std::uint32_t i = 0; i < h[4]; ++i) {
         auto* quad = reinterpret_cast<std::int32_t*>(g_smallFace + h[5] + i * kSeqdPart);
         for (int k = 0; k < 4; ++k) quad[k] = quad[k] * g_faceScale / 100;
+        quad[1] += dy;  // top and bottom
+        quad[3] += dy;
     }
     for (std::uint32_t i = 0; i < h[8]; ++i)
         std::memset(g_smallFace + h[9] + i * kSeqdAnim + kSeqdAnimMove, 0, 4 * sizeof(std::int32_t));
@@ -846,7 +849,13 @@ std::uint8_t __fastcall HookFaceLookup(std::uintptr_t actor, void** image, void*
     g_facePicture = found ? reinterpret_cast<std::uintptr_t>(*image) : 0;
     if (found && *layout && g_faceScale > 0 && g_faceScale < 100) {
         __try {
-            if (void* small = ScaledFace(static_cast<const std::uint8_t*>(*layout))) {
+            int dy = 0;  // our Roxas (Roxas Complete's face, roxas_twins.py) sits a little high in the ring
+            if (std::uintptr_t row = *reinterpret_cast<const std::uintptr_t*>(actor + game::kObjRow)) {
+                const char* name = reinterpret_cast<const char*>(row + 8);
+                std::size_t len = strnlen(name, 32);
+                if (len > 3 && std::memcmp(name + len - 3, "_RX", 3) == 0) dy = g_roxasFaceDy;
+            }
+            if (void* small = ScaledFace(static_cast<const std::uint8_t*>(*layout), dy)) {
                 *layout = small;
                 if (g_faceSwaps++ < 5) Log("hud: the copy's widget face drawn at %d%% size", g_faceScale);
             }
@@ -878,6 +887,7 @@ void PartyHudInit() {
                               reinterpret_cast<void*>(HookGaugeUpdate), reinterpret_cast<void**>(&g_realGaugeUpdate),
                               "party widget update (copy shows the peer's HP)");
     g_faceScale = EnvInt("KH2COOP_COPY_HUD_FACE_SCALE", 50);
+    g_roxasFaceDy = EnvInt("KH2COOP_ROXAS_FACE_DY", 3);
     // Hooked at any scale: the copy's gauge notes the file its face came from (F804).
     HookFunction(kFaceLookup, kFaceLookupBytes, sizeof(kFaceLookupBytes), reinterpret_cast<void*>(HookFaceLookup),
                  reinterpret_cast<void**>(&g_realFaceLookup), "face picture lookup (the copy's: smaller, its file noted)");

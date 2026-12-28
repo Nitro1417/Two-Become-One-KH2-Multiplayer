@@ -337,6 +337,42 @@ bool ShouldDrive(bool held) {
     return world != 0xFF && world == g_pose.world && room == g_pose.room;
 }
 
+// Free exploring (Two Become One): the other player is in another room. The copy the game placed for it at our room's
+// load would stand at the entrance all along: it's invisible and walked through until the other player is here
+// (its pose drives it again), and enemies leave it alone (PuppetPeerHere, aggro.cpp).
+std::uintptr_t g_hiddenCopy = 0;
+bool g_hiddenNoCollide = false;
+bool PeerHere() {
+    std::uintptr_t exe = ExeBase();
+    std::uint8_t world = ReadAt<std::uint8_t>(exe + game::kNow), room = ReadAt<std::uint8_t>(exe + game::kNow + 1);
+    // Unknown (no pose yet, or the other game is mid-load) counts as here: only a known other room hides it.
+    return g_poseFrame == 0 || g_pose.world == 0xFF || g_frame - g_poseFrame > kStaleFrames || (world == g_pose.world && room == g_pose.room);
+}
+void HideAbsentCopy(std::uintptr_t actor, bool drive) {
+    const bool hide = actor && !drive && !PeerHere();
+    if (g_hiddenCopy && (g_hiddenCopy != actor || !hide)) {  // shown again (or another copy: the old one went with its room)
+        if (g_hiddenCopy == actor) {
+            auto* fade = reinterpret_cast<float*>(actor + game::kActorFade);
+            fade[0] = 1.0f;
+            fade[1] = 0.0f;
+            auto* flags = reinterpret_cast<std::uint8_t*>(actor + game::kActorMotionFlags);
+            *flags = static_cast<std::uint8_t>((*flags & ~kNoCollide) | (g_hiddenNoCollide ? kNoCollide : 0));
+            Log("puppet: the other player is in our room: the copy shows again");
+        }
+        g_hiddenCopy = 0;
+    }
+    if (!hide) return;
+    if (!g_hiddenCopy) {
+        g_hiddenCopy = actor;
+        g_hiddenNoCollide = (ReadAt<std::uint8_t>(actor + game::kActorMotionFlags) & kNoCollide) != 0;
+        Log("puppet: the other player is in 0x%02X/0x%02X, not our room: the copy is hidden", g_pose.world, g_pose.room);
+    }
+    auto* fade = reinterpret_cast<float*>(actor + game::kActorFade);
+    fade[0] = 0.0f;
+    fade[1] = 0.0f;
+    *reinterpret_cast<std::uint8_t*>(actor + game::kActorMotionFlags) |= kNoCollide;
+}
+
 void Release() {
     if (g_actor && g_collisionSaved) {
         __try {
@@ -4007,6 +4043,8 @@ bool PuppetPartyCopyAsked(std::uintptr_t actor) {
 
 void PuppetPartyAskOver() { g_partyAskThread = 0; }
 
+bool PuppetPeerHere() { return PeerHere(); }
+
 std::uintptr_t PuppetCloneActor() {
     return g_enabled && CloneAlive() ? g_clone : 0;
 }
@@ -4180,6 +4218,10 @@ void PuppetFrame() {
         Release();
     }
     g_active = drive;
+    __try {
+        HideAbsentCopy(actor, drive);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
     // The peer's die / card, and with no copy their World Map ship (the pose when fresh and in our room).
     StandInFrame(drive ? actor : 0, drive || ShouldDrive(false) ? &g_pose : nullptr, roomChanged || loading);
     FormLookFrame(drive ? actor : 0, drive ? &g_pose : nullptr, roomChanged || loading);  // the peer's Drive Form

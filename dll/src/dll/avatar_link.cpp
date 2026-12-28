@@ -23,6 +23,7 @@
 #include "mickey_sync.hpp"
 #include "party_hud.hpp"
 #include "follow.hpp"
+#include "free_roam.hpp"
 #include "gummi_flight.hpp"
 #include "gummi_menu.hpp"
 #include "companion_heal.hpp"
@@ -746,6 +747,7 @@ void OnRemote(const AvatarPacket& p) {
         LogPeerChanges(p);
     }
     FollowOnHostLocation(p.world, p.room, p.door, p.programs, (p.flags & kHasActor) != 0);
+    FreeRoamOnPeerLocation(p.world, p.room, p.door, p.programs);
     r.seen = true;
     r.lastSeq = p.seq;
     ++r.received;
@@ -1174,6 +1176,10 @@ void DrainReceive() {
             GummiMenuOnPacket(buf, n);
         } else if (magic == 0x6632484B) {  // "KH2f": the Gummi flight (gummi_flight.cpp)
             GummiFlightOnPacket(buf, n);
+        } else if (magic == 0x6F32484B) {  // "KH2o": the friend's fight at the host's arrival (world_sync.cpp)
+            WorldSyncOnHandover(buf, n);
+        } else if (magic == 0x7732484B) {  // "KH2w": the other player's story event (free_roam.cpp)
+            FreeRoamOnPacket(buf, n);
         } else if (magic == 0x4B32484B) {  // "KH2K": the host skipped a cutscene (skip_sync.cpp)
             SkipSyncOnPacket(buf, n);
         } else if (magic == kCmdMagic && g_debug && ntohl(from.sin_addr.s_addr) == 0x7F000001) {
@@ -1430,6 +1436,7 @@ void AvatarLinkLockRole() {
     GameOverSyncInit(host);
     MickeySyncInit(host);
     StorySyncInit(host);
+    FreeRoamInit(host);
     SpawnStepInit(host);
     CrownInit(host);
     SkipSyncInit(host);

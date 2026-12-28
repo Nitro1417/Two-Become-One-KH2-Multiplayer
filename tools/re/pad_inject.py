@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 from memory import GameMemory
 
 SITE, READ_PAD, PAD0 = 0x39BF7D, 0x39C720, 0xBF31A0
-STATE = os.path.join(HERE, "pad_inject.txt")
+STATE = os.path.join(HERE, f"pad_inject{os.environ.get('KH2_PID', '')}.txt")
 k32 = ctypes.windll.kernel32
 k32.VirtualAllocEx.restype = ctypes.c_void_p
 k32.VirtualAllocEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.c_ulong]
@@ -73,7 +73,7 @@ def patch(m, addr, data):
     k32.FlushInstructionCache(m.handle, addr, len(data))
 
 
-m = GameMemory("KINGDOM HEARTS II FINAL MIX.exe")
+m = GameMemory("KINGDOM HEARTS II FINAL MIX.exe", int(os.environ["KH2_PID"]) if os.environ.get("KH2_PID") else None)
 site = m.base + SITE
 original = b"\xE8" + rel32(site + 5, m.base + READ_PAD)
 cmd = sys.argv[1]

@@ -453,7 +453,69 @@ bool OwnObjectsOnly(std::uintptr_t group) {
 }
 
 // ---- Host: the friend's position triggers our enemy groups too ----
+// Fight handover (world_sync.cpp, free exploring): the friend fought here before we came in. Each enemy group of ours
+// holding one of its enemies (by spawn serial) is triggered now, whatever box the friend stands in, so our game has
+// the friend's fight at once and world sync can give it the friend's HP.
+std::uint16_t g_handoverSerials[96];
+bool g_handoverSeen[96];  // that serial's enemy has been in our game since the handover
+int g_handoverSerialCount = 0;
+std::uint16_t g_handoverRoom = 0xFFFF;
+std::uint64_t g_handoverUntil = 0;
+constexpr std::uint64_t kHandoverTriggerFrames = 300;
+
+// A group spawns its members over a few frames while it stays triggered (one GroupTrigger made one of three, bench
+// 2026-12-27): triggered every frame until each of the friend's serials has been here once, for 5 s at most.
+void TriggerHandoverGroups() {
+    std::uintptr_t exe = ExeBase();
+    const std::uint16_t room = static_cast<std::uint16_t>(ReadAt<std::uint8_t>(exe + game::kNow) << 8 |
+                                                          ReadAt<std::uint8_t>(exe + game::kNow + 1));
+    if (room != g_handoverRoom || g_frame > g_handoverUntil) {
+        if (g_handoverSerialCount && room == g_handoverRoom) {
+            int missing = 0;
+            for (int j = 0; j < g_handoverSerialCount; ++j) missing += !g_handoverSeen[j];
+            if (missing) Log("spawn: handover: %d of the friend's enemies never came in our game", missing);
+        }
+        g_handoverSerialCount = 0;
+        return;
+    }
+    bool all = true;
+    for (int j = 0; j < g_handoverSerialCount; ++j) {
+        if (!g_handoverSeen[j] && SpawnSyncActorBySerial(g_handoverSerials[j])) g_handoverSeen[j] = true;
+        all &= g_handoverSeen[j];
+    }
+    if (all) {
+        Log("spawn: handover: all %d of the friend's enemies are in our game", g_handoverSerialCount);
+        g_handoverSerialCount = 0;
+        return;
+    }
+    if (SpawnContextBlocked()) return;  // asked again next frame
+    std::uint32_t count = ReadAt<std::uint32_t>(exe + kGroupCount);
+    for (std::uint32_t i = 0; i < count && i < 64; ++i) {
+        std::uintptr_t entry = exe + kGroups + 16 * i;
+        if (ReadAt<std::uint32_t>(entry + 4) & 1) continue;
+        std::uintptr_t group = ReadAt<std::uintptr_t>(entry + 8);
+        if (!group || (ReadAt<std::uint32_t>(group + kGroupFlags) & (1 | 8))) continue;
+        std::uintptr_t desc = ReadAt<std::uintptr_t>(group + kGroupDesc);
+        if (!desc || ReadAt<std::uint8_t>(desc) != kTypeEnemies) continue;
+        std::uint16_t n = ReadAt<std::uint16_t>(desc + kDescCount);
+        bool waiting = false;  // a serial of the friend's in this group that hasn't come yet
+        for (int k = 0; k < n && k < 256 && !waiting; ++k) {
+            std::uint16_t serial = ReadAt<std::uint16_t>(desc + kDescEntities + kRecordSize * k + kRecordSerial);
+            for (int j = 0; j < g_handoverSerialCount && !waiting; ++j)
+                waiting = serial && serial == g_handoverSerials[j] && !g_handoverSeen[j];
+        }
+        std::uintptr_t box = ReadAt<std::uintptr_t>(group + kGroupBoxes);
+        if (!waiting || !box) continue;
+        *reinterpret_cast<std::uint32_t*>(group + kGroupFlags) |= 8;
+        Fn<PFN_GroupTrigger>(game::kGroupTrigger)(group, box);
+        if (FirstLogFor(group))
+            Log("spawn: handover: group %.4s id %u holds the friend's fight: triggered until its enemies are here",
+                reinterpret_cast<const char*>(entry), DescId(group));
+    }
+}
+
 void HostFriendTriggers() {
+    if (g_handoverSerialCount) TriggerHandoverGroups();
     PeerPose p;
     if (!AvatarLinkPeerNow(p) || !p.hasActor) return;
     std::uintptr_t exe = ExeBase();
@@ -944,6 +1006,16 @@ void __fastcall HookGroupSpawnEnemies(std::uintptr_t group) {
 }  // namespace
 
 std::uint32_t* SpawnSyncRandom() { return reinterpret_cast<std::uint32_t*>(ExeBase() + game::kRandom); }
+
+void SpawnSyncHandoverGroups(std::uint16_t room, const std::uint16_t* serials, int n) {
+    if (!g_host) return;
+    if (g_handoverSerialCount && g_handoverRoom == room) return;  // a resend while we're on it
+    g_handoverRoom = room;
+    g_handoverSerialCount = n < 96 ? n : 96;
+    std::memcpy(g_handoverSerials, serials, sizeof(std::uint16_t) * g_handoverSerialCount);
+    std::memset(g_handoverSeen, 0, sizeof(g_handoverSeen));
+    g_handoverUntil = g_frame + kHandoverTriggerFrames;
+}
 
 std::uintptr_t SpawnSyncActorBySerial(std::uint16_t serial) {
     return g_on && serial ? Fn<PFN_FindBySerial>(kFindBySerial)(serial) : 0;

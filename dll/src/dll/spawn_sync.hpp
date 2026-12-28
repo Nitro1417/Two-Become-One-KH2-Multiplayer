@@ -12,6 +12,7 @@ bool SpawnSyncFactoryOk();     // the actor factory's bytes matched at start (st
 // The living actor of this spawn serial by the game's own search of its actor list (exe+0x3B41E0), or 0 (none now,
 // serial 0, or spawn sync is off). Game thread.
 std::uintptr_t SpawnSyncActorBySerial(std::uint16_t serial);
+void SpawnSyncHandoverGroups(std::uint16_t room, const std::uint16_t* serials, int n);  // host: the friend's fight's groups
 // The game's actor factory (game thread; its files must be loaded): the actor, or 0 (nothing made, or its bytes
 // didn't match at start).
 std::uintptr_t SpawnSyncMake(std::uint32_t objId, const float* pos, float yaw);

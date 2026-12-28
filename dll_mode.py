@@ -44,6 +44,7 @@ assets:
     type: List
     source:
     - name: cmd_other_sora.yml
+      type: cmd
 """
 
 
@@ -99,6 +100,12 @@ def install(openkh):
     changed = False
     yml_text = MOD_YML + "".join(f"- name: {rel}\n  method: copy\n  source:\n  - name: {rel}\n"
                                  for rel in _labels(openkh, folder))
+    try:   # our Roxas (Roxas Complete's models) as the DLL's twin rows: the other player / the friend shows as Roxas
+        import roxas_twins
+        twins, _ = roxas_twins.build(openkh, _data_dir(openkh), folder)
+        yml_text += twins
+    except (OSError, KeyError, ValueError):
+        pass   # no Roxas Complete or no extracted table: both players show as Sora
     yml = os.path.join(folder, "mod.yml")
     if not os.path.exists(yml) or open(yml, encoding="utf-8").read() != yml_text:
         open(yml, "w", encoding="utf-8").write(yml_text)

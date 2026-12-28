@@ -112,6 +112,7 @@ bool PuppetTellScriptHit(std::uintptr_t actor, int damage, int stat, const std::
                          const HitShape* shape = nullptr, std::uint32_t info = 0);  // attackData: TODO 1.417
 void PuppetClearMovement(std::uintptr_t actor);  // its velocity, carried and acceleration terms zeroed
 std::uintptr_t PuppetCloneActor();
+bool PuppetPeerHere();  // the other player is in our room, or where it is isn't known (free exploring)
 // Whether the script thread running now got this actor, the copy, from an empty party slot (1/93) this very frame.
 bool PuppetPartyCopyAsked(std::uintptr_t actor);
 void PuppetPartyAskOver();  // the script asked who the player is: that party question no longer counts

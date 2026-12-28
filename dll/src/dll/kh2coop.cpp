@@ -51,6 +51,7 @@
 #include "puppet.hpp"
 #include "aggro.hpp"
 #include "follow.hpp"
+#include "free_roam.hpp"
 #include "gummi_flight.hpp"
 #include "gummi_menu.hpp"
 #include "load_barrier.hpp"
@@ -1014,6 +1015,7 @@ extern "C" __declspec(dllexport) void OnFrame() {
         AggroFrame();
         CrowdSyncFrame();
         FollowFrame();
+        FreeRoamFrame();
         GummiMenuFrame();
         GummiFlightFrame();
         SpawnStepFrame();

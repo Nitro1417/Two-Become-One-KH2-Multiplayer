@@ -24,6 +24,8 @@ bool FollowAheadOfHost();
 // Why no room change of ours may start this frame (loading, a menu, a cutscene, another one on its way), nullptr
 // when one may.
 const char* FollowNotSafeNow();
+bool FollowGoTo(std::uint8_t world, std::uint8_t room, std::uint8_t door, const std::uint16_t programs[3],
+                const char** why);
 // Reloads our room (same door and programs) if it can now (in the field, no menu or cutscene; a fight starts
 // over); false with the reason otherwise.
 bool FollowReloadRoom(const char** why);

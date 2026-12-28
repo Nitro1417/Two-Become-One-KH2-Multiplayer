@@ -10,6 +10,7 @@ namespace kh2coop {
 
 void WorldSyncInit(bool host);                      // from AvatarLinkInit, once the role is known
 void WorldSyncOnPacket(const char* buf, int n);     // a "KH2W" packet from the peer
+void WorldSyncOnHandover(const char* buf, int n);  // "KH2o": the friend's fight state at the host's arrival
 void WorldSyncOnClaim(const char* buf, int n);      // a "KH2E" hit claim from the friend (host side)
 void WorldSyncOnParts(const char* buf, int n);      // a "KH2h" list of boss part HP from the host (friend side)
 void WorldSyncFrame();

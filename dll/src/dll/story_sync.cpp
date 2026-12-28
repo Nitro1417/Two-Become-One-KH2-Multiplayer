@@ -69,6 +69,7 @@
 
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -288,6 +289,30 @@ std::uint8_t g_gained[kFlagsSize];  // those our own game set since; they count 
 ULONGLONG g_gainedAt = 0;
 
 std::uintptr_t Save() { return ExeBase() + game::kSave; }
+
+// Free exploring (Two Become One, FREE_ROAM=1): either player may move the story on while apart. The friend's own
+// changes (bytes of the block its game wrote since the last copy) go to the host ("KH2U" kind 4) until the host's
+// block carries them; the host writes them into its save (where its own game hasn't changed that byte since its last
+// block). The friend's copy before a room load puts its own not-yet-confirmed bytes back over the host's, and they
+// don't count as 'a different save'. A byte the host's block still disagrees with after 30 s is the host's.
+bool g_freeStory = false;
+std::uint8_t g_base[kBlockSize], g_pend[kBlockSize], g_pendVal[kBlockSize];
+std::uint64_t g_pendFrame[kBlockSize];
+bool g_baseValid = false;
+int g_pendCount = 0;
+constexpr std::uint64_t kPendKeepFrames = 1800, kDeltaSendFrames = 60;
+constexpr int kDeltaMax = 300;
+#pragma pack(push, 1)
+struct DeltaPacket {  // kind 4: the friend's own story bytes, (block offset, value) pairs
+    std::uint32_t magic;
+    std::uint16_t version;
+    std::uint32_t build;
+    std::uint8_t kind;
+    std::uint16_t count;
+    struct { std::uint16_t at; std::uint8_t value; } e[kDeltaMax];
+};
+#pragma pack(pop)
+void PutBackPending();
 
 bool SaveReady() { return std::memcmp(reinterpret_cast<const void*>(Save()), "KH2J", 4) == 0; }
 
@@ -796,6 +821,7 @@ Gap CompareFlags() {
     for (std::uint32_t w = 0; w < kFlagsSize / kWorldFlags; ++w) {
         int a = 0, b = 0;
         for (std::uint32_t i = w * kWorldFlags; i < (w + 1) * kWorldFlags; ++i) {
+            if (g_freeStory && g_pend[InBlock(kFlagsOffset) + i]) continue;  // ours, on its way to the host
             a += Bits(ours[i] & ~host[i] & 0xFFu);
             b += Bits(host[i] & ~ours[i] & 0xFFu);
         }
@@ -1092,6 +1118,7 @@ void __fastcall HookCommitLocation(void* packet) {
                 }
                 if (const int marks = GummiMenuAddMarks(g_hostBlock + kGummiInBlock))
                     Log("story sync: %d Gummi mission mark(s) of the host's added to our save", marks);
+                if (g_freeStory) PutBackPending();
                 for (int i = 0; i < g_mineCount; ++i) MarkChest(g_mine[i].bit);  // not in the host's block yet
                 ShutUngiven();
                 std::memcpy(g_flagsSeen, reinterpret_cast<const void*>(Save() + kFlagsOffset), kFlagsSize);
@@ -1168,6 +1195,112 @@ void OnPiecesPacket(const char* buf, int n) {
     g_friendPiecesNew = true;
 }
 
+// The save offset of a block byte, or 0 (the Gummi tail, chests and pieces: handled on their own).
+std::uint32_t SaveOffsetOf(std::uint32_t i) {
+    std::uint32_t at = 0;
+    for (const Area& a : kAreas) {
+        if (i < at + a.size)
+            return a.offset == kChestsOffset || a.offset == kPiecesOffset ? 0 : a.offset + (i - at);
+        at += a.size;
+    }
+    return 0;
+}
+
+void PutBackPending() {
+    int n = 0;
+    for (std::uint32_t i = 0; i < kGummiInBlock; ++i) {
+        if (!g_pend[i]) continue;
+        if (std::uint32_t off = SaveOffsetOf(i)) {
+            *reinterpret_cast<std::uint8_t*>(Save() + off) = g_pendVal[i];
+            ++n;
+        }
+    }
+    if (n) Log("story sync (free): %d byte(s) of our own story the host hasn't confirmed yet put back after the copy", n);
+    g_baseValid = false;  // taken again in the room
+}
+
+void FreeStoryLeave() {
+    g_baseValid = false;
+    std::memset(g_pend, 0, sizeof(g_pend));
+    g_pendCount = 0;
+}
+
+// Friend: our game's own story changes since the last copy, sent until the host's block has them.
+void FriendDeltaFrame() {
+    if (!g_freeStory || g_frame % kCompareFrames != 0 || !InRoom() || g_leftToLoad || g_differs) return;
+    static std::uint8_t now[kBlockSize];
+    Gather(now);
+    if (!g_baseValid) {
+        std::memcpy(g_base, now, kBlockSize);
+        g_baseValid = true;
+        return;
+    }
+    int fresh = 0;
+    for (std::uint32_t i = 0; i < kGummiInBlock; ++i) {
+        if (now[i] != g_base[i] && SaveOffsetOf(i)) {
+            fresh += !g_pend[i];
+            g_pend[i] = 1;
+            g_pendVal[i] = now[i];
+            g_pendFrame[i] = g_frame;
+        }
+        g_base[i] = now[i];
+    }
+    int count = 0;
+    DeltaPacket p {};
+    for (std::uint32_t i = 0; i < kGummiInBlock; ++i) {
+        if (!g_pend[i]) continue;
+        if ((g_haveHost && g_hostBlock[i] == g_pendVal[i]) || g_frame - g_pendFrame[i] > kPendKeepFrames) {
+            g_pend[i] = 0;
+            continue;
+        }
+        ++count;
+        if (p.count < kDeltaMax) p.e[p.count++] = {static_cast<std::uint16_t>(i), g_pendVal[i]};
+    }
+    if (fresh) {
+        std::uintptr_t at = ExeBase() + game::kNow;
+        Log("story sync (free): our own story moved on in %02X/%02X (%d new byte(s), %d waiting for the host)",
+            ReadAt<std::uint8_t>(at), ReadAt<std::uint8_t>(at + 1), fresh, count);
+    }
+    if (count && g_pendCount == 0) Log("story sync (free): sending our story to the host");
+    if (!count && g_pendCount) Log("story sync (free): the host's save has all of our story");
+    g_pendCount = count;
+    if (p.count && (fresh || g_frame % kDeltaSendFrames == 0)) {
+        p.magic = kMagic;
+        p.version = kVersion;
+        p.build = AvatarLinkBuild();
+        p.kind = 4;
+        AvatarLinkSendRaw(&p, static_cast<int>(offsetof(DeltaPacket, e) + p.count * 3));
+    }
+}
+
+// Host: the friend's story bytes into our save, unless our own game changed that byte since our last block.
+void OnDeltaPacket(const char* buf, int n) {
+    if (!g_host || !g_freeStory || !g_sentValid || n < static_cast<int>(offsetof(DeltaPacket, e))) return;
+    DeltaPacket p;
+    std::memcpy(&p, buf, n < static_cast<int>(sizeof(p)) ? n : sizeof(p));
+    if (p.version != kVersion || p.build != AvatarLinkBuild() || p.count > kDeltaMax ||
+        n != static_cast<int>(offsetof(DeltaPacket, e) + p.count * 3) || !InRoom())
+        return;
+    int took = 0, kept = 0;
+    for (int k = 0; k < p.count; ++k) {
+        const std::uint32_t i = p.e[k].at;
+        const std::uint32_t off = i < kGummiInBlock ? SaveOffsetOf(i) : 0;
+        if (!off) continue;
+        auto* b = reinterpret_cast<std::uint8_t*>(Save() + off);
+        if (*b == p.e[k].value) continue;
+        if (*b != g_sent[i]) {
+            ++kept;
+            continue;
+        }
+        *b = p.e[k].value;
+        ++took;
+    }
+    static int logged = 0;
+    if ((took || kept) && logged++ < 200)
+        Log("story sync (free): %d byte(s) of the friend's story written into our save%s", took,
+            kept ? " (some kept ours: our own game changed them too)" : "");
+}
+
 }  // namespace
 
 bool StorySyncAddToBag(std::uint32_t item) { return g_itemAdd && g_itemAdd(item, kToBag, 0); }
@@ -1175,6 +1308,7 @@ bool StorySyncAddToBag(std::uint32_t item) { return g_itemAdd && g_itemAdd(item,
 void StorySyncInit(bool host) {
     g_host = host;
     g_on = EnvInt("KH2COOP_STORY_SYNC", 1) == 1;
+    g_freeStory = EnvInt("KH2COOP_FREE_ROAM", 1) == 1;
     // Before the setting: gear sharing's refunds use it too (StorySyncAddToBag).
     if (std::memcmp(reinterpret_cast<const void*>(ExeBase() + kItemAdd), kItemAddBytes, sizeof(kItemAddBytes)) == 0)
         g_itemAdd = reinterpret_cast<PFN_ItemAdd>(ExeBase() + kItemAdd);
@@ -1246,6 +1380,7 @@ void StorySyncFrame() {
             GiveLate();
             ResendMine();
             SharePieces();
+            FriendDeltaFrame();
             if (g_frame % kCompareFrames == 0 && InRoom() && !g_leftToLoad) NoteGains();
             if (g_frame % kCheckFrames == 0 && InRoom()) CheckSave();
             if (g_frame < g_noteUntil && g_frame % kNoteResendFrames == 0) SendNote();
@@ -1272,6 +1407,10 @@ void StorySyncOnPacket(const char* buf, int n) {
     }
     if (static_cast<std::uint8_t>(buf[10]) == 3) {
         OnPiecesPacket(buf, n);
+        return;
+    }
+    if (static_cast<std::uint8_t>(buf[10]) == 4) {
+        OnDeltaPacket(buf, n);
         return;
     }
     if (g_host || n < static_cast<int>(sizeof(Header))) return;
@@ -1347,6 +1486,7 @@ void StorySyncOnLeave() {
     g_checkedSinceLoad = false;
     g_aheadSince = 0;
     g_leftToLoad = true;  // until the next room load, the next save's first
+    FreeStoryLeave();
 }
 
 void StorySyncDebugChest(int bit) {

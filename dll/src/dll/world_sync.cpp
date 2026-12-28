@@ -37,6 +37,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -372,7 +373,9 @@ int g_enemyCount = 0;
 std::uint16_t g_nextNetId = 1;
 std::uint32_t g_updatesThisFrame = 0;
 
+void ResetOwnFight();
 void ResetRoom(std::uint16_t key) {
+    ResetOwnFight();
     g_roomKey = key;
     ++g_epoch;
     g_enemyCount = 0;
@@ -1068,6 +1071,139 @@ void FinishRemoval(LocalEnemy& le) {
             ReadAt<float>(ExeBase() + game::kBudgetUsed));
 }
 
+
+// ---- Fight handover (Two Become One, free exploring; not in TCM-Murray's KH2 Coop) ----
+// With free exploring the friend can be in a room first, fighting with its own game's enemies (no host there: our
+// enemies run their own brains). When the host walks in, its game spawns the room's groups fresh and ours bind to
+// them, which used to start the fight over: full HP, dead enemies back. Now the friend keeps what its own fight did
+// (per spawn serial: HP, or dead) and at the host's arrival sends it ("KH2o", for 5 s); the host's game gives each of
+// its enemies of that serial the friend's HP, and removes the ones the friend killed (no EXP, no drops), also ones it
+// spawns later in this room. The host owns the fight from then on; when the host leaves, ours are unbound and go on
+// at their HP (UnbindAll). The other way (the host first, the friend arrives) was already handled: the friend syncs.
+constexpr std::uint32_t kHandoverMagic = 0x6F32484B;  // "KH2o"
+constexpr int kOwnMax = 96;
+constexpr std::uint64_t kHandoverSendFrames = 300;
+struct OwnEnemy {
+    std::uint16_t serial;
+    std::int32_t hp, maxHp;  // hp 0 = our game killed it
+};
+#pragma pack(push, 1)
+struct HandoverPacket {
+    std::uint32_t magic;
+    std::uint16_t version;
+    std::uint32_t build;
+    std::uint16_t room;
+    std::uint16_t count;
+    struct { std::uint16_t serial; std::int32_t hp; } e[kOwnMax];
+};
+#pragma pack(pop)
+OwnEnemy g_own[kOwnMax];  // friend: our own fight in this room
+int g_ownCount = 0;
+HandoverPacket g_handover {};  // friend: what we send; host: what we got
+std::uint64_t g_handoverUntil = 0;
+bool g_hostWasHere = false;
+std::uint16_t g_handoverRoom = 0xFFFF;  // host: the room g_handover is for
+std::uintptr_t g_handedOver[kOwnMax];   // host: our actors it was applied to
+int g_handedOverCount = 0;
+
+OwnEnemy* OwnFor(std::uint16_t serial, bool add) {
+    for (int i = 0; i < g_ownCount; ++i)
+        if (g_own[i].serial == serial) return &g_own[i];
+    if (!add || g_ownCount == kOwnMax) return nullptr;
+    g_own[g_ownCount] = {serial, -1, -1};
+    return &g_own[g_ownCount++];
+}
+
+// Friend, in an enemy's update: our own game's fight (only while nothing of the host's drives it).
+void NoteOwnFight(const LocalEnemy& le) {
+    if (!le.serial || le.bound || le.parked || le.vanished) return;
+    std::uintptr_t stats = ReadAt<std::uintptr_t>(le.actor + game::kActorStats);
+    if (!stats || !Readable4(stats)) return;
+    std::int32_t hp = ReadAt<std::int32_t>(stats), max = ReadAt<std::int32_t>(stats + 4);
+    if (hp < 0 || max <= 0) return;
+    if (OwnEnemy* o = OwnFor(le.serial, true)) {
+        if (o->hp == 0) return;  // dead stays dead (a respawned one of that serial is the host's business)
+        o->hp = hp;
+        o->maxHp = max;
+    }
+}
+
+void HandoverFrame() {  // friend
+    const bool here = HostFresh();
+    if (here && !g_hostWasHere && g_ownCount) {
+        g_handover = {};
+        g_handover.magic = kHandoverMagic;
+        g_handover.version = kVersion;
+        g_handover.build = AvatarLinkBuild();
+        g_handover.room = RoomKey();
+        int dead = 0;
+        for (int i = 0; i < g_ownCount; ++i) {
+            if (g_own[i].hp < 0) continue;
+            g_handover.e[g_handover.count++] = {g_own[i].serial, g_own[i].hp};
+            dead += g_own[i].hp == 0;
+        }
+        if (g_handover.count) {
+            g_handoverUntil = g_frame + kHandoverSendFrames;
+            Log("world: handover: the host came into our fight: %u of our enemies' state sent (%d killed by us)",
+                g_handover.count, dead);
+        }
+    }
+    g_hostWasHere = here;
+    if (g_frame < g_handoverUntil && g_frame % 30 == 0 && g_handover.count)
+        AvatarLinkSendRaw(&g_handover, static_cast<int>(offsetof(HandoverPacket, e) + g_handover.count * 6));
+}
+
+// Host, in an enemy's update: the friend's fight state for this serial.
+void ApplyHandover(LocalEnemy& le) {
+    if (g_handoverRoom != RoomKey() || !le.serial || le.killed || le.killPending) return;
+    for (int i = 0; i < g_handedOverCount; ++i)
+        if (g_handedOver[i] == le.actor) return;
+    for (int i = 0; i < g_handover.count; ++i) {
+        if (g_handover.e[i].serial != le.serial) continue;
+        if (g_handedOverCount < kOwnMax) g_handedOver[g_handedOverCount++] = le.actor;
+        const std::int32_t hp = g_handover.e[i].hp;
+        if (hp == 0) {
+            // Through the game's death: removed quietly, its group counted it missing and spawned it again (bench
+            // 2026-12-27: serial 248 back at full HP). The friend's copy of it goes without a death (no second EXP there).
+            KillLocal(le, "the friend killed it before we came in", true);
+            ApplyPendingKill(le);
+            Log("world: handover: our#%u %s (serial %u) dies: the friend killed it before we came in", le.netId,
+                Model(le.objId), le.serial);
+        } else if (std::uintptr_t stats = ReadAt<std::uintptr_t>(le.actor + game::kActorStats)) {
+            if (Readable4(stats) && ReadAt<std::int32_t>(stats) > hp) {
+                *reinterpret_cast<std::int32_t*>(stats) = hp;
+                Log("world: handover: our#%u %s (serial %u) takes the friend's HP %d", le.netId, Model(le.objId),
+                    le.serial, hp);
+            }
+        }
+        return;
+    }
+}
+
+void OnHandover(const char* buf, int n) {  // host
+    if (!g_host || n < static_cast<int>(offsetof(HandoverPacket, e)) || n > static_cast<int>(sizeof(HandoverPacket))) return;
+    HandoverPacket p {};
+    std::memcpy(&p, buf, n);
+    if (p.version != kVersion || p.build != AvatarLinkBuild() || p.count > kOwnMax ||
+        n != static_cast<int>(offsetof(HandoverPacket, e) + p.count * 6) || p.room != RoomKey())
+        return;
+    if (g_handoverRoom == p.room && g_handover.count == p.count) return;  // a resend
+    g_handover = p;
+    g_handoverRoom = p.room;
+    g_handedOverCount = 0;
+    std::uint16_t serials[kOwnMax];
+    for (int i = 0; i < p.count; ++i) serials[i] = p.e[i].serial;
+    SpawnSyncHandoverGroups(p.room, serials, p.count);
+    Log("world: handover: the friend was fighting in this room first: %u enemies' state to take", p.count);
+}
+
+void ResetOwnFight() {
+    g_ownCount = 0;
+    g_handoverUntil = 0;
+    g_hostWasHere = false;
+    if (g_host) g_handover.count = 0, g_handoverRoom = 0xFFFF, g_handedOverCount = 0;
+}
+
 void UnbindAll(const char* why) {
     int n = 0;
     for (int k = 0; k < g_enemyCount; ++k) {
@@ -1197,7 +1333,11 @@ void BindEnemies() {
             KillLocal(le, "the host's enemy is gone", false);
         else if (r->hist[r->count - 1].e.hp == 0 && !IsNpc(le.actor)) {  // an NPC at HP 0 is knocked out (Beast), not dead
             le.hostBoost = (r->hist[r->count - 1].e.flags & kFlagBoostKill) ? 2 : 1;  // TODO 3.21: for our kill grant
-            KillLocal(le, "the host's enemy died", true);
+            const OwnEnemy* own = le.serial ? OwnFor(le.serial, false) : nullptr;
+            if (own && own->hp == 0)  // handover: we killed it before the host came; its EXP and drops were ours then
+                KillLocal(le, "the host's enemy died (we killed it before the handover)", false);
+            else
+                KillLocal(le, "the host's enemy died", true);
         }
     }
     // Local enemies the host doesn't have: park them; once the host has none left, kill them.
@@ -1205,6 +1345,7 @@ void BindEnemies() {
     for (int k = 0; k < g_enemyCount; ++k) {
         LocalEnemy& le = g_enemies[k];
         if (le.bound || le.killed || IsNpc(le.actor)) continue;  // an NPC with no host match is left as it is (1.163)
+        if (g_frame < g_handoverUntil && le.serial && OwnFor(le.serial, false)) continue;  // handover: the host's comes
         if (!le.parked) {  // at once: its spawn animation must not show (test 23:4x)
             // A field object (F_...) waits half a second for the host's first: parked at once under lag, the scaffold
             // was gone for a frame and the friend's Sora, just spawned on it, fell (TODO 1.194, F549).
@@ -2056,8 +2197,9 @@ int ParityHookEntry(std::uintptr_t actor) {
 // Debug (tools/debug_cmd.py bosshp, automated tests): every boss (model name B_...) gets this HP as it next
 // updates, for 1 s; each boss once.
 int g_debugBossHp = -1;
+bool g_debugAllHp = false;  // bosshp 0x40000000|hp: every enemy, not only bosses (handover bench)
 std::uint64_t g_debugBossUntil = 0;
-std::uintptr_t g_debugBossDone[8];
+std::uintptr_t g_debugBossDone[32];
 int g_debugBossDoneCount = 0;
 
 void DebugBossHp(std::uintptr_t actor) {
@@ -2066,11 +2208,11 @@ void DebugBossHp(std::uintptr_t actor) {
         g_debugBossHp = -1;
         return;
     }
-    if (ReadAt<std::uint32_t>(actor + game::kActorTeam) != 2 || g_debugBossDoneCount == 8) return;
+    if (ReadAt<std::uint32_t>(actor + game::kActorTeam) != 2 || g_debugBossDoneCount == 32) return;
     for (int i = 0; i < g_debugBossDoneCount; ++i)
         if (g_debugBossDone[i] == actor) return;
     const char* model = Model(ObjId(actor));
-    if (model[0] != 'B' || model[1] != '_') return;
+    if (!g_debugAllHp && (model[0] != 'B' || model[1] != '_')) return;
     std::uintptr_t stats = ReadAt<std::uintptr_t>(actor + game::kActorStats);
     if (!stats || !Readable4(stats + 4)) return;
     auto channel = reinterpret_cast<std::int32_t*>(stats);  // current, max
@@ -2084,6 +2226,8 @@ void DebugBossHp(std::uintptr_t actor) {
 }  // namespace
 
 void WorldSyncDebugBossHp(int hp) {
+    g_debugAllHp = (hp & 0x40000000) != 0;
+    hp &= ~0x40000000;
     g_debugBossHp = hp;
     g_debugBossUntil = g_frame + 60;
     g_debugBossDoneCount = 0;
@@ -2336,6 +2480,10 @@ std::uint64_t HitDue(std::uint32_t peerFrame, std::uint32_t* runGap) {
     g_hitRunLast = peerFrame;
     *runGap = peerFrame - g_hitRunPeer;
     return due < g_frame ? g_frame : due;
+}
+
+void WorldSyncOnHandover(const char* buf, int n) {
+    if (g_on) OnHandover(buf, n);
 }
 
 void WorldSyncOnClaim(const char* buf, int n) {
@@ -2676,6 +2824,8 @@ void WorldSyncAfterUpdate(std::uintptr_t actor) {
     if (g_host) {
         if (g_claimCount)
             if (LocalEnemy* le = LocalFor(actor)) ApplyClaims(*le);
+        if (g_handover.count)
+            if (LocalEnemy* le = LocalFor(actor)) ApplyHandover(*le);
         if (LocalEnemy* le = LocalFor(actor)) NoteParts(*le);
         if (Borrow* b = BorrowFor(actor); b && WorldSyncSkipAi(actor)) ApplyBorrow(*b);  // the friend's Limit partner
         ParitySample(actor);
@@ -2684,6 +2834,7 @@ void WorldSyncAfterUpdate(std::uintptr_t actor) {
     if (Mirror* m = MirrorFor(actor); m && WorldSyncSkipAi(actor)) ApplyMirror(*m);  // not during our own Limit
     if (LocalEnemy* le = LocalFor(actor)) {
         if (le->killPending) ApplyPendingKill(*le);
+        NoteOwnFight(*le);
         FinishRemoval(*le);
         if ((le->bound || le->parked) && !OwnBrain(le->actor)) ApplyEnemy(*le);
     }
@@ -3293,6 +3444,7 @@ void WorldSyncFrame() {
             if (g_ownLimit && g_partnerLimit)
                 for (std::uintptr_t p : g_ourPartners)
                     if (p) SendPartner(p);
+            HandoverFrame();
             BindEnemies();
             if (g_frame % 600 == 0) {
                 LogCensus();

@@ -349,7 +349,7 @@ void MaybeRetarget(std::uint32_t* slot, int mode, std::uintptr_t enemy) {
     std::uintptr_t copy = PuppetCloneActor();
     if (target != sora && (!copy || target != copy)) return;
     bool soraUp = !(g_downedAggro && DownedIsDown());
-    bool copyUp = copy && !(g_downedAggro && PeerDowned());
+    bool copyUp = copy && PuppetPeerHere() && !(g_downedAggro && PeerDowned());  // a copy whose player is elsewhere isn't fought
     std::uintptr_t want = target;
     if (g_downedStay && copy && soraUp != copyUp && !MissionUpSora(enemy) &&
         Dist2(enemy, soraUp ? sora : copy) >= kSwapMinDist * kSwapMinDist) {
