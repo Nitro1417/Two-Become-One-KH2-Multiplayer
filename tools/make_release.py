@@ -24,7 +24,12 @@ PY_SKIP = {"Lib/site-packages", "Lib/test", "Lib/idlelib", "Lib/ensurepip", "Lib
            "Scripts", "Tools", "tcl/tix8.4.3"}
 PACKAGES = ["pywebview", "pillow"]
 # Not needed by the player (left out to keep the zip small enough to send): Pillow's AVIF codec, the test modules.
-DROP = ("PIL/_avif.", "/tests/", "/__pycache__/", "DLLs/_test", "NEWS.txt")
+# Pillow's fonts (only the old Tk launcher's title used them, with a fallback) and WebP; sqlite; Tk's demos and the
+# time zone tables (Tcl's clock). Discord's upload limit is 20 MB.
+DROP = ("PIL/_avif.", "PIL/_imagingft.", "PIL/_webp.", "/tests/", "/__pycache__/", "DLLs/_test", "NEWS.txt",
+        "DLLs/sqlite3.dll", "DLLs/_sqlite3.", "Lib/sqlite3/", "Lib/turtledemo/", "Lib/turtle.py",
+        "tcl/tk8.6/demos/", "tcl/tk8.6/images/", "tcl/tcl8.6/tzdata/")
+UNUSED = ("banner.png", "crown_silver.png")  # no longer shown anywhere
 
 
 def git_files():
@@ -76,7 +81,7 @@ def main():
             for f in fs:
                 full = os.path.join(top, f)
                 rel = os.path.relpath(full, stage).replace("\\", "/")
-                if rel.startswith("python/") and any(d in "/" + rel for d in DROP):
+                if (rel.startswith("python/") and any(d in "/" + rel for d in DROP)) or rel in UNUSED:
                     continue
                 z.write(full, "TwoBecomeOne/" + rel)
     print(f"{out}  {os.path.getsize(out) / 1e6:.0f} MB")
