@@ -242,6 +242,24 @@ class WebLauncher(L.Launcher):
         return {"needed": bool(self.install_todo) or self.installing, "busy": self.installing,
                 "noGame": self.install_todo == ["game"], "text": self.install_text, "frac": self.install_frac}
 
+    def copy_logs(self):
+        """⌄ menu > Copy logs: the newest logs in a zip on the Desktop, the file on the clipboard (logs_pack.py)."""
+        import logs_pack
+        game = L.find_game_dir(self.settings.get("game_dir", ""))
+        lines = [line for _, line in self.log_lines]
+
+        def work():
+            try:
+                path = logs_pack.make(game, lines)
+                logs_pack.to_clipboard(path)
+            except Exception as e:
+                on_loop(lambda: self.set_status(f"Couldn't copy the logs: {e}", L.S_ERR))
+                return
+            on_loop(lambda: (self.write("Logs saved: " + path),
+                             self.set_status("Logs copied: paste them into Discord (Ctrl+V). Also on your Desktop.",
+                                             L.S_OK)))
+        threading.Thread(target=work, daemon=True).start()
+
     def run_install(self):
         if self.installing:
             return
@@ -343,7 +361,7 @@ class Api:
     def action(self, name):
         fn = {"start": app.start, "stop": app.stop, "echo": app.echo_test, "lobby": app.open_lobby,
               "ready": app.toggle_ready, "leave": app.leave_lobby, "mods": app.open_mods_manager,
-              "unpatch": app.unpatch, "update": app.do_update, "install": app.run_install}.get(name)
+              "unpatch": app.unpatch, "update": app.do_update, "install": app.run_install, "logs": app.copy_logs}.get(name)
         if fn:
             on_loop(fn)
         elif name == "folder":
