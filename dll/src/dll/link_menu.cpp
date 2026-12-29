@@ -43,6 +43,7 @@
 
 #include "avatar_link.hpp"
 #include "common.hpp"
+#include "coop_menus.hpp"
 #include "game.hpp"
 #include "game_over.hpp"
 #include "gear_share.hpp"
@@ -254,7 +255,9 @@ void __fastcall OnItem(int kind, void* /*task*/) {
 const std::uint8_t* __fastcall HookMessage(int id) {
     if (const std::uint8_t* t = NewGameText(id & 0x7FFF)) return t;  // NEW GAME's Play Style page (TODO 5.40)
     if (const std::uint8_t* t = GameFilesText(id & 0x7FFF)) return t;  // the first start's box (TODO 7.9)
+    if (const std::uint8_t* t = CoopMenusText(id & 0x7FFF)) return t;  // Buy 4 Partner, Enemy HP
     if (!CoopActive()) return g_realMessage(id);
+    if (const std::uint8_t* t = GameOverText(id & 0x7FFF)) return t;  // Continue 1/2
     if (g_up) {
         int bare = id & 0x7FFF;
         if (bare == kMsgFirst) return g_textFirst;

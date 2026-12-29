@@ -29,6 +29,7 @@
 // room load, 6 Load = the title screen the same way as 2.
 
 #include "link_watch.hpp"
+#include "notices.hpp"
 
 #include <windows.h>
 
@@ -130,7 +131,7 @@ void UpdateState() {
         } else {
             Log("link watch: %s game connected", Other());
         }
-        SceneSyncSayJoined(g_state != State::kWaiting);
+        if (!NoticesShown()) SceneSyncSayJoined(g_state != State::kWaiting);  // notices.cpp says it, with the player's name
         g_state = State::kConnected;
         g_gap = age;
         return;

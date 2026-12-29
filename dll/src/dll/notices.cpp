@@ -37,7 +37,7 @@ struct NamePacket {
 
 using PFN_InfoBar = void(__fastcall*)(const std::uint8_t*);
 PFN_InfoBar g_infoBar = nullptr;
-bool g_on = false, g_host = false, g_joined = false, g_peerDown = false;
+bool g_on = false, g_host = false, g_joined = false, g_peerDown = false, g_wasHere = false;
 char g_ours[kNameMax + 1] = {}, g_peer[kNameMax + 1] = {};
 bool g_nameKnown = false;
 ULONGLONG g_sentAt = 0, g_shownAt = 0, g_seenAt = 0;
@@ -76,7 +76,8 @@ void Watch(ULONGLONG now) {
         if (!g_seenAt) g_seenAt = now;
         if (!g_nameKnown && now - g_seenAt < kNameWaitMs) return;
         g_joined = true;
-        Queue("joined the game!");
+        Queue(g_wasHere ? "is back!" : "joined the game!");
+        g_wasHere = true;
     }
     const bool here = p.world == ReadExe<std::uint8_t>(game::kNow) && p.room == ReadExe<std::uint8_t>(game::kNow + 1);
     if (p.downed && !g_peerDown && here) Queue(DownedBossFight() ? "is down! Heal them to get them up." : "is down!");
@@ -84,6 +85,8 @@ void Watch(ULONGLONG now) {
 }
 
 }  // namespace
+
+bool NoticesShown() { return g_on && g_infoBar; }
 
 const char* NoticePeerName() { return g_peer[0] ? g_peer : g_host ? "Roxas" : "Sora"; }
 
@@ -131,7 +134,9 @@ void NoticesFrame() {
         Watch(now);
         const bool field = ReadExe<std::uint8_t>(game::kInField) != 0 && ReadExe<std::uint8_t>(game::kNow) < 0x13 &&
                            ReadExe<std::int32_t>(game::kSceneState) != 3 && ReadExe<std::uint8_t>(game::kOpenMenu) == 0xFF;
-        if (!g_queued || !field || now - g_shownAt < kShowMs) return;
+        static int fieldFrames = 0;  // the bar isn't built yet in a loaded room's first frames
+        fieldFrames = field ? fieldFrames + 1 : 0;
+        if (!g_queued || fieldFrames < 30 || now - g_shownAt < kShowMs) return;
         static std::uint8_t line[kTextMax + 1];  // the bar keeps reading it
         LinkMenuEncode(g_queue[0], line, sizeof(line));
         g_infoBar(line);

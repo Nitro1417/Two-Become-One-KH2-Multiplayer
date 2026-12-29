@@ -7,7 +7,8 @@ namespace kh2coop {
 
 void GameOverSyncInit(bool host);                // from AvatarLinkInit
 void GameOverSyncOnPacket(const char* buf, int n);  // a "KH2G" packet from the peer
-void GameOverSyncFrame();                        // from OnFrame (game thread)
+void GameOverSyncFrame();
+const std::uint8_t* GameOverText(int message);  // 'Continue 1/2', or 0 (link_menu.cpp)                        // from OnFrame (game thread)
 void GameOverSyncOnPeerRestart();                // the other game restarted: its choices count from 0 again
 // Our load screen is (or was within the last second) open over the Game Over menu: a room change asked for
 // now is the save our player picked there (follow.cpp lets it through the door lock).

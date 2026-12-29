@@ -585,6 +585,7 @@ bool DownedBossFight() { return g_on && g_bossFight; }
 bool DownedIsLying() { return g_on && g_state == State::Down; }
 
 bool DownedInterceptDamage(std::uintptr_t actor, int delta, int react, int* hpOut) {
+    if (g_on && SharedMoveRikuHit(actor, delta, react, hpOut)) return true;
     if (!g_on || delta >= 0 || actor == 0 || actor != Sora()) return false;
     int hp = static_cast<int>(ReadExe<std::uint32_t>(game::kSoraSlot));
     if (g_state != State::Up) {  // down or getting up: nothing hurts
@@ -649,6 +650,7 @@ bool DownedInterceptHeal(std::uintptr_t actor, int amount, bool revives, const c
 
 // Not while the form ends: the game's own Revert must run as usual.
 bool DownedBlocksMotion(std::uintptr_t actor) {
+    if (SharedMoveRikuDown(actor)) return true;
     return g_on && g_state != State::Up && actor == g_actor && !g_revertWanted && !g_formEnding;
 }
 

@@ -82,6 +82,7 @@
 #include "puppet.hpp"
 #include "reaction_sync.hpp"
 #include "scene_sync.hpp"
+#include "shared_move.hpp"
 #include "spawn_sync.hpp"
 #include "world_census.hpp"
 #include "world_sync.hpp"
@@ -782,6 +783,7 @@ std::uintptr_t NextAttack(std::uintptr_t a);  // below
 
 // Friend: our brain-off boss would tell its (stopped) script that we used its reaction command: the host's does it.
 void __fastcall HookReactionEvent(std::uintptr_t target, std::uintptr_t user, std::uint32_t command, void* info) {
+    if (user == ReadAt<std::uintptr_t>(ExeBase() + game::kListHead) && SharedMoveRescuePress(target, command)) return;
     GrabSyncOnRcUsed(target, user, command);  // the camera at every RC use (a log only)
     // One board, first come (your pick 2026-11-22, TODO 1.268): the other player rides this board, on our copy. Its
     // Hop On zone is off meanwhile (GrabSyncShowRide); a press already on its way is dropped here, in both games.
@@ -2169,6 +2171,26 @@ bool ReactionSyncStartsForBoth(std::uintptr_t on, std::uint32_t cmd) {
 
 bool ReactionSyncChallenger(std::uintptr_t actor) {
     return g_on && g_bothStarts && actor && !std::strncmp(Model(actor), "M_EX350_", 8);
+}
+
+void ReactionSyncRunEvent(std::uintptr_t target, std::uintptr_t user, std::uint32_t cmd, std::uint32_t part) {
+    if (!g_realReactionEvent || !target || !user) return;
+    alignas(16) std::uint32_t info[8] {};
+    reinterpret_cast<PFN_TargetInit>(ExeBase() + game::kTargetInit)(info);
+    reinterpret_cast<PFN_TargetSet>(ExeBase() + game::kTargetSet)(info, target, part);
+    g_realReactionEvent(target, user, cmd, info);
+}
+
+void ReactionSyncOfferUs(std::uintptr_t source, std::uint32_t cmd) {
+    std::uintptr_t player = 0;
+    auto fn = reinterpret_cast<PFN_Trap>(WorldCensusTrapReal(1, 165));
+    if (!fn || !source || !ReadAny(ExeBase() + game::kPlayerPtr, &player) || !PlayerMenu(player)) return;
+    std::uint64_t args[16] = {kTagInt | 1, kTagInt | cmd,
+                              kTagAddr | reinterpret_cast<PFN_Encode>(ExeBase() + game::kEncodeHandle)(source), kTagInt | 1};
+    __try {
+        fn(args);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 
 std::uint64_t ReactionSyncBindFrames() { return LateFrames() / 2 + 7; }  // as RunUse's lead: 7 frames, 120 ms

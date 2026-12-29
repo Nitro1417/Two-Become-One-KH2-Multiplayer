@@ -11,6 +11,7 @@ write_game_ini(game_dir, role, code): kh2coop.ini next to the game's .exe (it wi
 import filecmp
 import os
 import shutil
+import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DLL = os.path.join(HERE, "dll", "out", "kh2coop.dll")
@@ -68,6 +69,15 @@ def _data_dir(openkh):
     return os.path.join(openkh, "data", "kh2")
 
 
+def _other_mods(openkh):
+    """The folders of the other enabled mods."""
+    try:
+        names = open(os.path.join(openkh, "mods-KH2.txt"), encoding="utf-8").read().split()
+    except OSError:
+        return []
+    return [os.path.join(openkh, "mods", "kh2", *n.split("/")) for n in names if n != MOD and n not in PYTHON_MODS]
+
+
 def _labels(openkh, folder):
     """The title's LOAD (CO-OP) row label (instead of THEATER), drawn once per PC from the player's own textures:
     the highest texture mod in the list that has them, else the game's own. Returns the files made (relative paths);
@@ -106,6 +116,11 @@ def install(openkh):
         yml_text += twins
     except (OSError, KeyError, ValueError):
         pass   # no Roxas Complete or no extracted table: both players show as Sora
+    try:   # the downed player's motions, from the player's own game files
+        import rescue_motions
+        yml_text += rescue_motions.build(_data_dir(openkh), folder, _other_mods(openkh))
+    except (OSError, ValueError, IndexError, StopIteration, struct.error):
+        pass   # not the expected files: the downed player keeps the old pose
     yml = os.path.join(folder, "mod.yml")
     if not os.path.exists(yml) or open(yml, encoding="utf-8").read() != yml_text:
         open(yml, "w", encoding="utf-8").write(yml_text)

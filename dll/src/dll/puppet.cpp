@@ -349,7 +349,8 @@ bool PeerHere() {
     return g_poseFrame == 0 || g_pose.world == 0xFF || g_frame - g_poseFrame > kStaleFrames || (world == g_pose.world && room == g_pose.room);
 }
 void HideAbsentCopy(std::uintptr_t actor, bool drive) {
-    const bool hide = actor && !drive && !PeerHere();
+    const bool held = SharedMoveHidesCopy();  // Final Xemnas's grab
+    const bool hide = actor && (held || (!drive && !PeerHere()));
     if (g_hiddenCopy && (g_hiddenCopy != actor || !hide)) {  // shown again (or another copy: the old one went with its room)
         if (g_hiddenCopy == actor) {
             auto* fade = reinterpret_cast<float*>(actor + game::kActorFade);
@@ -357,7 +358,7 @@ void HideAbsentCopy(std::uintptr_t actor, bool drive) {
             fade[1] = 0.0f;
             auto* flags = reinterpret_cast<std::uint8_t*>(actor + game::kActorMotionFlags);
             *flags = static_cast<std::uint8_t>((*flags & ~kNoCollide) | (g_hiddenNoCollide ? kNoCollide : 0));
-            Log("puppet: the other player is in our room: the copy shows again");
+            Log("puppet: the copy shows again");
         }
         g_hiddenCopy = 0;
     }
@@ -365,7 +366,8 @@ void HideAbsentCopy(std::uintptr_t actor, bool drive) {
     if (!g_hiddenCopy) {
         g_hiddenCopy = actor;
         g_hiddenNoCollide = (ReadAt<std::uint8_t>(actor + game::kActorMotionFlags) & kNoCollide) != 0;
-        Log("puppet: the other player is in 0x%02X/0x%02X, not our room: the copy is hidden", g_pose.world, g_pose.room);
+        if (held) Log("puppet: the copy is hidden while Xemnas holds that Sora");
+        else Log("puppet: the other player is in 0x%02X/0x%02X, not our room: the copy is hidden", g_pose.world, g_pose.room);
     }
     auto* fade = reinterpret_cast<float*>(actor + game::kActorFade);
     fade[0] = 0.0f;
@@ -2570,6 +2572,7 @@ void __fastcall HookPlayerTick(void* self, void* actor) {
         return;
     }
     SceneSyncOurTick(reinterpret_cast<std::uintptr_t>(actor));
+    SharedMoveOurTick(reinterpret_cast<std::uintptr_t>(actor));
     g_realPlayerTick(self, actor);
 }
 

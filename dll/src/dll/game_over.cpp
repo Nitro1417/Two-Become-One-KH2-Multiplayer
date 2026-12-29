@@ -30,6 +30,8 @@
 // done, so not running the row is too late) and sent to the other game. Once both picks are the same the host
 // sends it as its choice and each game presses that row itself, which then passes the hold. The line under the
 // title says who picked what (link_menu.cpp). If the other game isn't at its menu the host's pick runs alone.
+// Continue takes both players too (Two Become One, 2026-12-29): the same hold, and the row itself counts
+// who is ready, "Continue 0/2" to "2/2". Load stays the host's. If the other game goes, a press runs alone.
 // The Mickey rescue's white screen is left alone (mickey_sync.cpp: only the roll's winner chooses there); after its
 // 'It's all over' the Continue / Load menu is shared like this one.
 
@@ -72,7 +74,7 @@ constexpr std::uint16_t kCross = 0x4000, kDown = 0x0040;
 constexpr std::uint32_t kHostGoneMs = 3000;  // the host sends every 10 frames
 
 constexpr std::uint32_t kMagic = 0x4732484B;  // "KH2G"
-constexpr std::uint16_t kVersion = 3;  // 2: both games send; pick. 3: coming
+constexpr std::uint16_t kVersion = 4;  // 2: both games send; pick. 3: coming. 4: the Continue vote
 #pragma pack(push, 1)
 struct Packet {
     std::uint32_t magic;
@@ -82,7 +84,7 @@ struct Packet {
     std::uint32_t epoch;     // the host's choices so far
     std::int32_t option;     // the newest one (the callback's argument)
     std::uint8_t pick;       // the sender's own Retry / Quit pick at a mission's Game Over, 0 = none; bit 7
-                             // (kCanVote): its open menu is such a Game Over, so it can pick
+                             // (kCanVote): its open menu is such a Game Over, so it can pick; bit 6: a Continue menu
     std::uint8_t coming;     // the sender's Game Over menu is on its way (LocalMenuComing)
 };
 #pragma pack(pop)
@@ -110,7 +112,13 @@ int g_step = 0;                      // 0 idle, 1 moving the cursor, 2 done
 std::uint64_t g_stepFrame = 0;
 // A mission's Retry / Quit Game Over, both roles (TODO 1.228). Picks are row kinds, 0 = none.
 bool g_inject = false;               // the input hook is in: we can press a row ourselves
-constexpr std::uint8_t kCanVote = 0x80;
+constexpr std::uint8_t kCanVote = 0x80, kCanReady = 0x40;
+// The Continue / Load Game Over: both ready up on Continue.
+bool g_canReady = false, g_peerCanReady = false;
+bool g_ready = false;                // the vote is on: a Continue press is held
+constexpr std::uint64_t kReadyShown = 45;  // "2/2" stays up this long before the fight starts over
+constexpr int kMsgGoContinue = 0x0AB0;       // the row's label
+std::uint8_t g_readyText[48];
 bool g_canVote = false;              // our open menu is a Retry / Quit Game Over and we can hold and press a row
 bool g_peerCanVote = false;          // the other game's word for its own menu (two-PC states can differ)
 bool g_coming = false, g_peerComing = false;  // our / the other game's Game Over menu is on its way
@@ -162,7 +170,7 @@ bool LocalMenuComing() {
 
 void Send(bool atMenu) {
     Packet p {kMagic, kVersion, AvatarLinkBuild(), static_cast<std::uint8_t>(atMenu), g_epoch, g_option,
-              static_cast<std::uint8_t>(g_myPick | (g_canVote ? kCanVote : 0)), static_cast<std::uint8_t>(g_coming)};
+              static_cast<std::uint8_t>(g_myPick | (g_canVote ? kCanVote : 0) | (g_canReady ? kCanReady : 0)), static_cast<std::uint8_t>(g_coming)};
     AvatarLinkSendRaw(&p, sizeof(p));
 }
 
@@ -174,7 +182,7 @@ void HostChose(std::int32_t option) {
 
 void __fastcall HookChoice(int option) {
     Log("game over: our player chose option %d", option);
-    if (g_on && g_host) HostChose(option);
+    if (g_on && g_host && option != g_go) HostChose(option);  // g_go: already sent
     g_realChoice(option);
 }
 
@@ -221,6 +229,18 @@ int DownsTo(std::int32_t kind) {
     return -1;
 }
 
+// The Continue row's words. All of one length, as the menu may lay the row out only once.
+void ReadyLabel(bool peerHere) {
+    static int shown = -1;
+    const int count = g_go == kOptionContinue ? 2 : (g_myPick == kOptionContinue) + (g_peerPick == kOptionContinue);
+    const int key = peerHere ? count : 9;
+    if (key == shown) return;
+    shown = key;
+    char text[24];
+    if (peerHere) std::snprintf(text, sizeof(text), "Continue %d/2", count);
+    else std::snprintf(text, sizeof(text), "Continue");
+    LinkMenuEncode(text, g_readyText, sizeof(g_readyText));
+}
 void Unblock(const char* why) {
     if (!g_blocking) return;
     g_blocking = false;
@@ -275,9 +295,10 @@ void GameOverSyncOnPacket(const char* buf, int n) {
     if (p.version != kVersion || p.build != AvatarLinkBuild()) return;
     g_peerAtMenu = p.atMenu != 0;
     g_peerMs = AvatarLinkNowMs();
-    const std::int32_t pick = p.pick & ~kCanVote;
-    g_peerPick = pick == kOptionRetry || pick == kOptionQuit ? pick : 0;
+    const std::int32_t pick = p.pick & ~(kCanVote | kCanReady);
+    g_peerPick = pick == kOptionRetry || pick == kOptionQuit || pick == kOptionContinue ? pick : 0;
     g_peerCanVote = (p.pick & kCanVote) != 0;
+    g_peerCanReady = (p.pick & kCanReady) != 0;
     g_peerComing = p.coming != 0;
     if (g_host) return;  // choices are the host's
     if (p.epoch > g_seenEpoch) {
@@ -296,7 +317,7 @@ void GameOverSyncOnPacket(const char* buf, int n) {
 void GameOverSyncOnPeerRestart() {
     g_seenEpoch = 0;  // else every later choice of the restarted host's would be dropped as old
     g_peerPick = 0;
-    g_peerCanVote = false;
+    g_peerCanVote = g_peerCanReady = false;
     g_peerComing = false;
 }
 
@@ -330,6 +351,18 @@ int GameOverSyncListInput(std::uintptr_t list, int row) {
     g_listSeen = g_frame;
     LinkMenuVoteLineTick();
     std::int16_t kind = -1;
+    if (g_ready && row >= 0 && row <= 8 && ReadAny(ExeBase() + game::kMenuRowKinds, &kinds) && kinds &&
+        ReadAny(kinds + 2 * row, &kind) && kind != g_go) {
+        if (kind == kOptionContinue) {
+            if (g_myPick != kind) Log("game over: our player is ready to continue; it runs once both are");
+            g_myPick = kind;
+            return -1;
+        }
+        if (kind == kOptionLoad && !g_host) {
+            Log("game over: our player chose Load: held, the host decides that");
+            return -1;
+        }
+    }
     if (!g_vote || row < 0 || row > 8 || !ReadAny(ExeBase() + game::kMenuRowKinds, &kinds) || !kinds ||
         !ReadAny(kinds + 2 * row, &kind) || (kind != kOptionRetry && kind != kOptionQuit) || kind == g_go)
         return row;
@@ -352,6 +385,11 @@ bool GameOverLoadScreenOpen() {
     return open || (g_loadSeenMs && GetTickCount64() - g_loadSeenMs < 1000);
 }
 
+const std::uint8_t* GameOverText(int message) {
+    std::uintptr_t go = 0;
+    if (!g_on || !g_inject || !ReadAny(ExeBase() + game::kGameOver, &go) || !go) return nullptr;
+    return message == kMsgGoContinue && g_readyText[0] ? g_readyText : nullptr;
+}
 void GameOverSyncFrame() {
     __try {
         if (LocalAtMenu() && ReadExe<std::int32_t>(kMenuAbove) == kMenuLoad) g_loadSeenMs = GetTickCount64();
@@ -394,9 +432,12 @@ void GameOverSyncFrame() {
     if (!atMenu) g_myPick = g_go = g_pressTries = 0;
     g_canVote = atMenu && g_inject && g_frame - g_listSeen < 30 && DownsTo(kOptionRetry) >= 0 &&
                 DownsTo(kOptionQuit) >= 0;
-    const bool peerVotes = g_peerCanVote && hostHere;
-    if (!peerVotes) g_peerPick = 0;
+    g_canReady = atMenu && g_inject && g_frame - g_listSeen < 30 && DownsTo(kOptionContinue) >= 0;
+    const bool peerVotes = g_peerCanVote && hostHere, peerReadies = g_peerCanReady && hostHere;
+    if (!peerVotes && !peerReadies) g_peerPick = 0;
     g_vote = g_canVote && (peerVotes || (g_host && hostHere && g_peerComing));
+    g_ready = g_canReady && (peerReadies || (g_host && hostHere && g_peerComing));
+    ReadyLabel(hostHere && !g_alone);
     VoteLine();
     // Our own press of a row wasn't taken (the menu is still up 2 s later): once more, then the buttons come back.
     if (atMenu && g_blocking && g_step == 2 && !g_pending && g_frame - g_stepFrame > 120) {
@@ -416,9 +457,9 @@ void GameOverSyncFrame() {
             HostChose(kOptionLoad);
         }
         g_loadOpen = loadOpen;
-        if (atMenu && g_myPick && !g_go && (!g_vote || g_myPick == g_peerPick)) {
+        if (atMenu && g_myPick && !g_go && (!(g_vote || g_ready) || g_myPick == g_peerPick)) {
             g_go = g_myPick;
-            Log(g_vote ? "game over: both players picked %s: it runs in both games"
+            Log(g_vote || g_ready ? "game over: both players picked %s: it runs in both games"
                        : "game over: the other game isn't at this Game Over: our %s runs", OptionName(g_go));
             HostChose(g_go);
             g_pending = true;  // pressed in our own menu below, as the friend's game does
@@ -431,7 +472,7 @@ void GameOverSyncFrame() {
     } else if (g_frame % 10 == 0) {
         Send(atMenu);  // our menu and our pick, for the host
     }
-    if (g_pending && atMenu && (g_pendingOption == kOptionRetry || g_pendingOption == kOptionQuit))
+    if (g_pending && atMenu && !(g_pendingOption & kFromPause))
         g_go = g_pendingOption;  // the host's word: this row's press passes the hold
     if (g_pending && g_frame - g_pendingSince > 20 * 60) {
         g_pending = false;
@@ -476,7 +517,7 @@ void GameOverSyncFrame() {
         return;
     }
     // Our menu is up: the host chooses, also while it's still playing (e.g. as Mickey).
-    const bool wait = !g_host && hostHere && !g_vote;  // the host chooses for us
+    const bool wait = !g_host && hostHere && !g_vote && !g_ready;  // the host chooses for us
     if (!g_blocking && g_step != 2 && (wait || g_pending)) {
         g_blocking = true;
         g_blockFrame = g_frame;
@@ -486,7 +527,7 @@ void GameOverSyncFrame() {
                                       : "game over: the host is still playing (Mickey?); we wait for its choice");
     }
     if (g_blocking && !wait && !g_pending && g_step == 0) {
-        Unblock(g_vote ? "both players pick at this Game Over" : "the host is gone: our player chooses");
+        Unblock(g_vote || g_ready ? "both players pick at this Game Over" : "the host is gone: our player chooses");
         return;
     }
     // The host has no Game Over to choose at: ours alone waited for good.
@@ -501,7 +542,7 @@ void GameOverSyncFrame() {
         return;
     }
     if (!g_pending || !MenuReadsList() || g_frame - g_stepFrame < 20 ||
-        g_frame - g_blockFrame < kReleaseFrames)
+        g_frame - g_blockFrame < (g_canReady && g_go == kOptionContinue ? kReadyShown : kReleaseFrames))
         return;
     int downs = DownsTo(g_pendingOption);
     if (downs < 0) {

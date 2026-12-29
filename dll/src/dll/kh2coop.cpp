@@ -46,6 +46,7 @@
 #include "avatar_link.hpp"
 #include "solo_copy.hpp"
 #include "common.hpp"
+#include "coop_menus.hpp"
 #include "game.hpp"
 #include "liveness.hpp"
 #include "puppet.hpp"
@@ -191,7 +192,8 @@ wchar_t g_iniPath[MAX_PATH] = {};        // empty = no kh2coop.ini
 wchar_t g_playerIniPath[MAX_PATH] = {};  // empty = no kh2coop_player.ini (defaults)
 
 constexpr const char* kPlayerKeys[] = {"DOWN_SECONDS", "ACHIEVEMENTS", "CUTSCENE_TWIN", "DIAG_HUD", "AUTO_LIMIT",
-                                       "DEV_LOGS",     "REVENGE_MULT", "COPY_HUD_DRIVE", "PLAYER_NAME"};
+                                       "DEV_LOGS",     "REVENGE_MULT", "COPY_HUD_DRIVE", "PLAYER_NAME",
+                                       "ENEMY_HP"};
 
 // The test logs (TODO 7.3, your pick 2026-11-14): log only, so each PC may differ. One left unset follows the personal
 // DEV_LOGS switch (default 1 while the mod is tested); a value of its own still wins (a bench turning one on or off).
@@ -949,6 +951,12 @@ bool kh2coop::InputInjectEnable() {
 void kh2coop::InputBlock(std::uint16_t bits) { g_blockBits = bits; }
 void kh2coop::InputBlockWait(std::uint16_t bits) { g_waitBits = bits; }
 void kh2coop::InputBlockMenu(std::uint16_t bits) { g_menuBits = bits; }
+void kh2coop::PlayerSettingSave(const char* key, const char* value) {
+    if (!g_playerIniPath[0]) return Log("settings: no kh2coop_player.ini to keep %s in", key);
+    wchar_t k[32], v[64];
+    if (std::swprintf(k, 32, L"%hs", key) < 0 || std::swprintf(v, 64, L"%hs", value) < 0) return;
+    if (!WritePrivateProfileStringW(L"player", k, v, g_playerIniPath)) Log("settings: %s could not be saved", key);
+}
 std::uint16_t kh2coop::InputRawButtons() { return g_rawButtons; }
 
 void kh2coop::InputInject(std::uint16_t bits, int frames) {
@@ -1042,6 +1050,7 @@ extern "C" __declspec(dllexport) void OnFrame() {
     } else {
         AvatarLinkIgnore();
     }
+    CoopMenusFrame();  // also while co-op is off: it takes the shop entry away then
     AchievementsFrame();
     DiagHudFrame();
     SafeReadFrame();  // after PuppetFrame's KeepCrashLoggerFirst: the rescue stays in front of the logger

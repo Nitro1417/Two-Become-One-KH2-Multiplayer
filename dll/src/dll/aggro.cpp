@@ -341,6 +341,12 @@ int KeybladeThief(std::uintptr_t boss) {
 }
 
 void MaybeRetarget(std::uint32_t* slot, int mode, std::uintptr_t enemy) {
+    if (const std::uintptr_t to = SharedMoveDarkTarget(enemy)) {  // Final Xemnas's dark copies: one on Riku, one on Roxas
+        if (DecodeHandle(slot[0]) == to) return;
+        slot[0] = reinterpret_cast<PFN_EncodeHandle>(ExeBase() + game::kEncodeHandle)(to);
+        slot[1] = 0;
+        return;
+    }
     if (FollowHostTarget(slot, enemy)) return;
     if (mode < 0 || mode > 2) return;
     std::uintptr_t target = DecodeHandle(slot[0]);
@@ -351,6 +357,9 @@ void MaybeRetarget(std::uint32_t* slot, int mode, std::uintptr_t enemy) {
     bool soraUp = !(g_downedAggro && DownedIsDown());
     bool copyUp = copy && PuppetPeerHere() && !(g_downedAggro && PeerDowned());  // a copy whose player is elsewhere isn't fought
     std::uintptr_t want = target;
+    if (SharedMoveWindsUp(enemy)) {
+        want = sora;  // Final Xemnas's grab takes our Sora (shared_move.cpp)
+    } else
     if (g_downedStay && copy && soraUp != copyUp && !MissionUpSora(enemy) &&
         Dist2(enemy, soraUp ? sora : copy) >= kSwapMinDist * kSwapMinDist) {
         std::uintptr_t companion = NearUpCompanion(enemy);
@@ -661,6 +670,7 @@ int AggroTargetOf(std::uintptr_t actor) {
         if (!actor || !copy) return 0;
         char model[33];
         if (g_bossNearest && Model(actor, model)[0] == 'B' && model[1] == '_') {
+            if (const std::uintptr_t to = SharedMoveDarkTarget(actor)) return to == copy ? 2 : 0;
             if (IsFinalXemnas(model)) return 1;  // always our Sora (AggroPlayerSwapFor)
             BossPick* oldest;
             if (BossPick* p = FindPick(actor, &oldest)) return p->copy ? 2 : 1;
@@ -784,7 +794,7 @@ std::uintptr_t AggroPlayerSwapFor(std::uintptr_t actor) {
                 // to Riku, so the host is the one grabbed and plays Riku while the friend fights on as Sora. His grab
                 // of the friend's copy crashed our game (session 35 bench). An exception to the nearer-player rule.
                 if (IsFinalXemnas(model)) {
-                    if (g_xemnasOnUs++ == 0) Log("aggro: boss %s always goes for our Sora (his grab gives Riku to the host)", model);
+                    if (g_xemnasOnUs++ == 0) Log("aggro: boss %s always goes for our Sora", model);
                     return 0;
                 }
                 if (!BossOnCopy(actor, sora, copy, model)) return 0;

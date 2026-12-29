@@ -8,6 +8,15 @@ namespace kh2coop {
 void SharedMoveInit(bool host);                   // from WorldSyncInit, once the role is known
 void SharedMoveFrame();                           // from WorldSyncFrame (game thread)
 void SharedMoveOnPacket(const char* buf, int n);  // a "KH2X" packet from the other PC
+// Final Xemnas's grab of the host's Sora (see shared_move.cpp).
+bool SharedMoveWindsUp(std::uintptr_t actor);              // host: he is about to grab: his target is our Sora
+std::uintptr_t SharedMoveDarkTarget(std::uintptr_t actor);  // whom this dark copy of him fights meanwhile; 0 = not that
+bool SharedMoveHidesCopy();                                // friend: the host's Sora is in the sphere, not here
+bool SharedMoveRikuDown(std::uintptr_t actor);  // host: the played Riku, down: no motion of the game's on him
+// Host, an HP loss: true = handled here (the played Riku goes down instead of dying, or is down). From downed.cpp.
+bool SharedMoveRikuHit(std::uintptr_t actor, int delta, int react, int* hpOut);
+bool SharedMoveRescuePress(std::uintptr_t target, std::uint32_t command);  // friend: true = our Rescue, sent to the host
+void SharedMoveOurTick(std::uintptr_t sora);    // host: from our Sora's tick (puppet.cpp), before the game's
 // Script call thunk (world_census.cpp), before the game's function; only watches.
 void SharedMoveOnCall(int table, int index, const std::uint64_t* args);
 void SharedMoveOnScene(const char* name);         // a cutscene starts (cutscene_twin.cpp), name as in the scene log

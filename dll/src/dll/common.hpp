@@ -105,6 +105,8 @@ void CallerChain(char* out, unsigned size, int skip);
 int EnvInt(const char* name, int fallback);
 // Same lookup for text; returns false (and an empty `out`) when unset.
 bool EnvStr(const char* name, char* out, unsigned size);
+// Writes a personal key (kPlayerKeys, no prefix) to kh2coop_player.ini.
+void PlayerSettingSave(const char* key, const char* value);
 // The partner setting in the link's form: steam, steam:<SteamID64>, <ipv4>:<port> or auto.
 // PEER=steam takes STEAM_ID= (the host's SteamID64; empty = wait for Join Game; ignored with
 // ROLE=host), PEER=local takes LOCAL_IP= (the host's IP, port 27701 unless given as ip:port; empty = this PC hosts).

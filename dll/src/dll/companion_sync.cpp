@@ -18,6 +18,11 @@
 //     Limit (limit_sync.cpp, not its partner) still holding one keeps it on the list, and so does our own form or
 //     summon unless this is its own end. When the other player lets a place go, we call the bring-back ourselves.
 //
+// The same form for both (Two Become One; KH2COOP_SAME_FORM=0: off): a form needs its companion, and the other player's
+// form sent ours away, so the game hid it here (exe+0x4005E0: no live member in the place). While the other player is in
+// that very form it is offered, the host agrees to it, and both hold the place: the companion comes back in both games
+// once the second form ends. A different form that needs the same companion stays hidden, as before.
+//
 // Their state (TODO 1.98 part 2, 1.43; DECISIONS C3): the friend's companions copy the host's (world_sync.cpp), but
 // only pose and HP above 0. The host's game alone runs them, so here:
 //   - The host streams each companion's HP, MP, MP recharge and KO ("KH2S", status). The friend's copies take the MP
@@ -66,7 +71,8 @@ namespace kh2coop {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x4F32484B;  // "KH2O"
-constexpr std::uint16_t kVersion = 3;  // 2: the summon's actors and their pose (summon_sync.cpp); 3: weapons (3.22)
+constexpr std::uint16_t kVersion = 4;  // 4: the asked form (Turn)
+//  // 2: the summon's actors and their pose (summon_sync.cpp); 3: weapons (3.22)
 constexpr std::uintptr_t kList = 0x2AE9788;           // u32[] party places to build again
 constexpr std::uintptr_t kListCount = 0x2AE9790;      // i32
 constexpr int kListMax = 2;                           // the game's own list (two places; the next field follows)
@@ -177,6 +183,7 @@ struct Turn {
     std::uint8_t mask;  // what the move needs: bits 0 to 2 the places (as Packet::places), bit 7 the one Limit
     std::uint8_t held;  // the answer: what of it the host's own move holds
     std::uint16_t id, type;  // the command (the log)
+    std::uint8_t form;       // a Drive's form, else 0
 };
 #pragma pack(pop)
 static_assert(sizeof(Turn) != sizeof(Status) && sizeof(Turn) != sizeof(Gain) && sizeof(Status) != sizeof(Gain),
@@ -343,13 +350,39 @@ struct HeldMove {
 bool g_carrying = false;  // inside our carry-out of an agreed move
 std::uint32_t g_turnSeq = 0, g_turnLogs = 0;
 // Host: what it agreed to for the friend, and until when.
-std::uint8_t g_agreed = 0;
+std::uint8_t g_agreed = 0, g_agreedForm = 0;
+bool g_sameForm = false;  // KH2COOP_SAME_FORM
+
+std::uint8_t FormAsked(const std::uint16_t* command) {
+    return command[1] == 4 && command[2] >= 1 && command[2] <= 6 ? static_cast<std::uint8_t>(command[2]) : 0;
+}
+std::uint8_t OurForm() { return ReadAt<std::uint8_t>(ExeBase() + game::kFormByte); }
+// The form the other player is in now, here in our room; 0 = none.
+std::uint8_t PeerForm() {
+    return g_peer.room == Room() && AvatarLinkNowMs() - g_peerMs < kHoldCapMs && g_peer.summon != 2 ? g_peer.form : 0;
+}
+
+// The Drive list's check of a command: 0 offered, 1 greyed, 2 not listed.
+constexpr std::uintptr_t kOffered = 0x4005E0;
+constexpr std::uint8_t kOfferedBytes[] = {0x40, 0x53, 0x57, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x30};
+using PFN_Offered = std::uint32_t(__fastcall*)(const std::uint16_t*);
+PFN_Offered g_realOffered = nullptr;
+std::uint32_t __fastcall HookOffered(const std::uint16_t* command) {
+    const std::uint32_t result = g_realOffered(command);
+    if (!result || !g_sameForm || !CoopActive()) return result;
+    const std::uint8_t form = FormAsked(command);
+    if (!form || form != PeerForm()) return result;
+    // What it misses is what the other player's form took.
+    static std::uint8_t told = 0;
+    if (told != form) Log("companion sync: form %u offered: the other player is in it too", told = form);
+    return 0;
+}
 std::uint32_t g_agreedAt = 0;
 
 void SendTurn(std::uint8_t kind, std::uint32_t seq, std::uint8_t ok, std::uint8_t mask, std::uint8_t held, std::uint16_t id,
-              std::uint16_t type) {
+              std::uint16_t type, std::uint8_t form) {
     Turn t {kStatusMagic, kVersion, AvatarLinkBuild(), seq, ReadAt<std::uint16_t>(ExeBase() + game::kNow), kind, ok, mask,
-            held, id, type};
+            held, id, type, form};
     AvatarLinkSendReliable(&t, sizeof(t));
 }
 
@@ -403,11 +436,14 @@ void OnTurnAsk(const Turn& t) {
     std::uint8_t ours = static_cast<std::uint8_t>(
         g_ours | (OurLimitRuns() ? kEveryone | (LimitSyncOurPartner() ? kOneLimit : 0) : 0));
     std::uint8_t held = t.room == ReadAt<std::uint16_t>(ExeBase() + game::kNow) ? static_cast<std::uint8_t>(ours & t.mask) : 0;
+    const bool same = g_sameForm && t.form && t.form == OurForm() && !OurLimitRuns();
+    if (same) held = 0;  // the same form as ours: both may be in it
     if (!held) {
         g_agreed = t.mask;
+        g_agreedForm = t.form;
         g_agreedAt = now;
     }
-    SendTurn(kTurnAnswer, t.seq, held ? 0 : 1, t.mask, held, t.id, t.type);
+    SendTurn(kTurnAnswer, t.seq, held ? 0 : 1, t.mask, held, t.id, t.type, t.form);
     if (g_turnLogs++ < 60)
         Log("companion sync: the friend asks for command 0x%X (type 0x%X, needs 0x%X): %s (our own move holds 0x%X)", t.id,
             t.type, t.mask, held ? "no" : "yes", ours);
@@ -956,6 +992,10 @@ void CompanionSyncInit(bool host) {
     Log("companion sync: %s", g_on ? "on: a Drive Form or summon in either game sends the same companions away in both"
                                    : "OFF: a hook could not be installed");
     if (!g_on) return;
+    g_sameForm = EnvInt("KH2COOP_SAME_FORM", 1) == 1 &&
+                 HookFunction(kOffered, kOfferedBytes, sizeof(kOfferedBytes), reinterpret_cast<void*>(HookOffered),
+                              reinterpret_cast<void**>(&g_realOffered), "Drive list check (the same form for both)");
+    Log("companion sync: the same Drive Form for both players: %s", g_sameForm ? "on" : "off");
     g_statusOn = HookFunction(game::kThink, kThinkBytes, sizeof(kThinkBytes), reinterpret_cast<void*>(HookThink),
                               reinterpret_cast<void**>(&g_realThink), "companion think");
     g_swapOn = CodeMatches(kFieldSwap, kFieldSwapBytes, sizeof(kFieldSwapBytes), "the field party swap");
@@ -1014,6 +1054,16 @@ void CompanionSyncFrame() {
             g_ours = static_cast<std::uint8_t>(bench ? 0x7 & ~Bit(bench - 1) : 0x3);
             g_oursWhy = "our summon";
             Log("companion sync: our summon is out in this room (places 0x%X): the other game sends its own away too", g_ours);
+        }
+        // The same form as the other player's: its companion was away already, so no leave call told us it is ours too.
+        if (g_sameForm && OurForm() && OurForm() == PeerForm()) {
+            const std::uint16_t drive[3] = {0, 4, OurForm()};
+            const std::uint8_t both = static_cast<std::uint8_t>(MoveNeeds(drive) & g_peer.places & 0x07 & ~g_ours);
+            if (both) {
+                g_ours |= both;
+                g_oursWhy = "our Drive Form";
+                Log("companion sync: form %u is the other player's too: places 0x%X held by both", OurForm(), both);
+            }
         }
         if (g_swapOn) PartyFrame();
         if (g_frame % 6 == 0 || g_ours) Send();
@@ -1098,6 +1148,7 @@ bool CompanionSyncHoldMove(std::uintptr_t actor, const std::uint16_t* command) {
     std::uint32_t now = AvatarLinkNowMs();
     if (g_host) {
         bool bothForms = needs == kOneLimit && g_agreed == kOneLimit;  // two of Limit Form's own Limits: both may run
+        if (g_sameForm && g_agreedForm && g_agreedForm == FormAsked(command)) return false;
         if (!(g_agreed & needs) || bothForms || now - g_agreedAt >= kAgreedMs) return false;
         Log("companion sync: our command 0x%X (type 0x%X) dropped: the friend's move, agreed to %u ms ago, needs the same "
             "(0x%X of 0x%X)", command[0], command[1], now - g_agreedAt, g_agreed & needs, needs);
@@ -1116,7 +1167,7 @@ bool CompanionSyncHoldMove(std::uintptr_t actor, const std::uint16_t* command) {
     m.askedMs = now;
     m.actor = actor;
     g_move = m;
-    SendTurn(kTurnAsk, m.seq, 0, m.mask, 0, command[0], command[1]);
+    SendTurn(kTurnAsk, m.seq, 0, m.mask, 0, command[0], command[1], FormAsked(command));
     if (g_turnLogs++ < 60)
         Log("companion sync: our command 0x%X (type 0x%X) needs 0x%X: asking the host first", command[0], command[1], needs);
     return true;

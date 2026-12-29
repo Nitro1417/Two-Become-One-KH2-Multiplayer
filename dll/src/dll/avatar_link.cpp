@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common.hpp"
+#include "coop_menus.hpp"
 #include "crown.hpp"
 #include "cutscene_twin.hpp"
 #include "diag_hud.hpp"
@@ -1181,6 +1182,8 @@ void DrainReceive() {
             WorldSyncOnHandover(buf, n);
         } else if (magic == 0x6932484B) {  // "KH2i": the other player's display name (notices.cpp)
             NoticesOnPacket(buf, n);
+        } else if (magic == 0x6D32484B) {  // "KH2m": a gift from the shop, the host's Enemy HP (coop_menus.cpp)
+            CoopMenusOnPacket(buf, n);
         } else if (magic == 0x7732484B) {  // "KH2w": the other player's story event (free_roam.cpp)
             FreeRoamOnPacket(buf, n);
         } else if (magic == 0x4B32484B) {  // "KH2K": the host skipped a cutscene (skip_sync.cpp)
@@ -1441,6 +1444,7 @@ void AvatarLinkLockRole() {
     StorySyncInit(host);
     FreeRoamInit(host);
     NoticesInit(host);
+    CoopMenusInit(host);
     SpawnStepInit(host);
     CrownInit(host);
     SkipSyncInit(host);

@@ -53,6 +53,10 @@ std::uint64_t ReactionSyncBindFrames();  // host: frames until the friend's game
 // Host, in our Sora's tick before the game's: our Sora uses this RC on `target` in that tick, as a press of ours would.
 // false: refused, or another command is picked already.
 bool ReactionSyncPress(std::uintptr_t sora, std::uint32_t cmd, std::uintptr_t target, std::uint32_t part);
+// The command's event to its boss's script, with nothing of the press (its user's motion, the camera).
+void ReactionSyncRunEvent(std::uintptr_t target, std::uintptr_t user, std::uint32_t cmd, std::uint32_t part);
+// This command on `source` into our own menu's triangle slot, as 1/165 does; for this frame.
+void ReactionSyncOfferUs(std::uintptr_t source, std::uint32_t cmd);
 void ReactionSyncOnScene(const char* name);       // a cutscene starts (cutscene_twin.cpp), name as in the scene log
 
 }  // namespace kh2coop
