@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
@@ -25,7 +25,7 @@ GAME_EXE = "KINGDOM HEARTS II FINAL MIX.exe"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: main.py runs without a console of its own
 DEFAULTS = {"dll_mode": True, "role": "host", "play_as": "sora", "address": "", "share": True, "adopt": True, "enemy_sync": True,
             "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True,
-            "local_mode": False, "game_options": []}
+            "local_mode": False, "game_options": [], "conn": ""}
 GO_GRACE = 1.5   # seconds the host's lobby keeps sending after the countdown, before main.py may take the port
 
 # Set to "yourhost:7420" after deploying relay_server.py for lobby-code mode (no port forwarding).
@@ -62,6 +62,21 @@ def python_exe():
         if os.path.exists(console):
             return console
     return exe
+
+
+def steam_running():
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH"], capture_output=True, text=True,
+                         creationflags=NO_WINDOW).stdout
+    return "steam.exe" in out.lower()
+
+
+def newer(tag, local):
+    """Is release `tag` (v1.10.0) newer than ours? No version of our own: yes."""
+    def nums(v):
+        return [int(n) for n in re.findall(r"\d+", v)]
+    a, b = nums(tag), nums(local)
+    size = max(len(a), len(b))
+    return not b or a + [0] * (size - len(a)) > b + [0] * (size - len(b))
 
 
 def replace_file(dest, data):
@@ -1018,7 +1033,12 @@ class Launcher:
         self.status_label.configure(fg=color)
 
     # --- auto-update --------------------------------------------------------------------------------------
-    def _check_update(self):
+    def _check_update(self, asked=False):
+        """Looks for a newer release: the banner shows if there is one. asked = the menu's "Check for updates", which
+        says the result either way. The project folder (git) is never updated: a release would overwrite the source."""
+        def say(text, color):
+            if asked:
+                self.root.after(0, lambda: self.set_status(text, color))
         remove_old_files(HERE)
         try:
             import urllib.request
@@ -1027,17 +1047,23 @@ class Launcher:
             with urllib.request.urlopen(req, timeout=10) as r:
                 data = json.loads(r.read())
             tag = data.get("tag_name", "")
+            if os.path.exists(os.path.join(HERE, ".git")):
+                say(f"The newest release is {tag}. This is the project folder: update it with git", S_INFO)
+                return
             try:
                 local = open(os.path.join(HERE, "version.txt"), encoding="utf-8").read().strip()
             except OSError:
                 local = ""
-            if tag and tag != local:
+            if tag and newer(tag, local):
                 asset = next((a for a in data.get("assets", []) if a["name"].endswith(".zip")), None)
                 dl_url = asset["browser_download_url"] if asset else None
                 self._update_info = (tag, dl_url)
                 self.root.after(0, self._show_update_banner)
+                say(f"Update available: {tag}. Press Install in the banner", S_INFO)
+            else:
+                say(f"You're up to date ({local})", S_OK)
         except Exception:
-            pass
+            say("Couldn't check for updates: is the internet working?", S_ERR)
 
     def _show_update_banner(self):
         tag, dl_url = getattr(self, "_update_info", (None, None))
@@ -1288,7 +1314,17 @@ class Launcher:
             self.start()   # (the game started if it isn't running; co-op once the save is loaded)
 
     # --- running main.py ----------------------------------------------------------------------------------
+    def steam_mode(self):
+        """DLL mode through a Steam friend (the default on the Steam version), not a lobby code."""
+        import dll_mode
+        return bool(self.dll_mode.get() and self.settings.get("conn") != "code"
+                    and dll_mode.steam_version(find_game_dir(self.settings.get("game_dir", ""))))
+
     def command(self):
+        if self.steam_mode():
+            pid = getattr(self, "_game_pid", None)
+            return [python_exe(), "-u", os.path.join(HERE, "steam_watch.py"), self.role.get(),
+                    getattr(self, "_dll_logs", HERE)] + (["--pid", str(pid)] if pid else [])
         cmd = [python_exe(), "-u", os.path.join(HERE, "dll_bridge.py" if self.dll_mode.get() else "main.py"),
                self.role.get()]
         if self.role.get() == "join":
@@ -1458,8 +1494,14 @@ class Launcher:
             if not built:
                 return fail(f"Build failed ({why}): open the Mods Manager, press Build, then Start")
         code = self._code_var.get().strip() if RELAY_URL else ""
+        steam = self.steam_mode()
+        if steam and not game_running() and not steam_running():
+            return fail("Open Steam and sign in first, then press Play")
+        self._dll_logs = os.path.join(openkh, "mod", "kh2", "dll")
         try:
-            dll_mode.write_game_ini(game_dir, self.role.get(), code)
+            changed = dll_mode.write_game_ini(game_dir, self.role.get(), code, steam=steam)
+            if changed and game_running():   # (the game reads it only when it starts)
+                return fail("Close KH2 first, then press Play: the way you connect has changed")
             dll_mode.write_player_ini(game_dir, self.settings)
         except OSError as e:
             return fail(f"Couldn't write kh2coop.ini: {e}")
@@ -1471,7 +1513,8 @@ class Launcher:
                 except OSError as e:
                     return fail(f"Couldn't start the game: {e}")
             self.launch_main()
-            self.set_status("DLL mode: on the title screen pick LOAD (CO-OP), or NEW GAME > Co-op", S_WARN)
+            if not steam:   # (steam_watch.py says what to do next)
+                self.set_status("DLL mode: on the title screen pick LOAD (CO-OP), or NEW GAME > Co-op", S_WARN)
         self.root.after(0, go)
 
     def _dll_off(self, game_dir):
@@ -1787,6 +1830,11 @@ class Launcher:
         self.root.after(200, self.tick)
 
     def on_line(self, line):
+        m = re.match(r"STATUS (info|warn|ok|err) (.+)", line)   # steam_watch.py
+        if m:
+            self.set_status(m.group(2), {"info": S_INFO, "warn": S_WARN, "ok": S_OK, "err": S_ERR}[m.group(1)])
+            self.write(m.group(2))
+            return
         m = re.search(r"\[(\d+) updates received\]", line)
         if m:
             n = int(m.group(1))

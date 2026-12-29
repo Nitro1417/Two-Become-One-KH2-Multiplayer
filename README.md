@@ -19,7 +19,7 @@ Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player 
 - **Your name in the game**: set a display name in the launcher; it shows when you join, leave or go down
 - **Sora and Roxas**: the host plays Sora, the friend plays Roxas, with HD models and faces
 - **Co-op saves**: LOAD (CO-OP) on the title screen; your solo saves are never touched
-- **Launcher**: one-click INSTALL, a lobby with codes, automatic updates, and **Copy logs** for bug reports
+- **Launcher**: one-click INSTALL, joining through Steam friends or a lobby code, automatic updates, and **Copy logs** for bug reports
 
 ---
 
@@ -34,9 +34,15 @@ You need Kingdom Hearts HD 1.5+2.5 ReMIX on PC and a copy of the game each.
 ## Every session
 
 1. Type your **display name** and pick your character: the host is Sora, the friend is Roxas
-2. The host presses **Host lobby** and sends the code; the friend types it in and joins
-3. Both press **Ready**, and the game starts for both of you
-4. Load a save from **LOAD (CO-OP)**
+2. Connect in one of two ways:
+
+**Steam friend** (Steam version, you need to be Steam friends)
+- The host presses **PLAY** and loads a save from **LOAD (CO-OP)**
+- The friend presses **PLAY**, waits for the title screen, right-clicks the host in Steam and picks **Join Game**, then loads a save from **LOAD (CO-OP)**
+
+**Lobby code** (no need to be Steam friends)
+- The host presses **Host lobby** and sends the code; the friend types it in and joins
+- Both press **Ready**, the game starts for both, and you each load a save from **LOAD (CO-OP)**
 
 ## Updating
 

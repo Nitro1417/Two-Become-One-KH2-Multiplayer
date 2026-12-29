@@ -36,11 +36,26 @@ $$(".nav-item").forEach((b) => b.addEventListener("click", () => show(b.dataset.
 // ---------- settings in the page ----------
 function set(key, value) { cfg[key] = value; api.set(key, value); render(); }
 
+// Through a Steam friend (Steam version only), not a lobby code
+const steamOn = () => cfg.dll_mode !== false && !!cfg.steam_ok && cfg.conn !== "code";
+
 function render() {
   const dll = cfg.dll_mode !== false;
   if (dll) { cfg.role = cfg.play_as === "roxas" ? "join" : "host"; cfg.local_mode = false; }
   $$(".py-only").forEach((e) => e.classList.toggle("hidden", dll));
   $$(".dll-only").forEach((e) => e.classList.toggle("hidden", !dll));
+  const steam = steamOn();
+  $$(".steam-only").forEach((e) => e.classList.toggle("hidden", !steam));
+  $$(".code-only").forEach((e) => e.classList.toggle("hidden", steam));
+  $("#lobbyLabel").textContent = steam ? "Play together" : "Lobby";
+  $$("#segHow button").forEach((b) => b.classList.toggle("active", b.dataset.v === (steam ? "steam" : "code")));
+  $("#steamSteps").innerHTML = (cfg.role === "join"
+    ? ["Press <b>PLAY</b> and wait for the title screen",
+       "Once your friend has loaded their save, right-click them in Steam and pick <b>Join Game</b>",
+       "Load your save with <b>LOAD (CO-OP)</b>"]
+    : ["Press <b>PLAY</b>",
+       "Load your save with <b>LOAD (CO-OP)</b>",
+       "Your friend presses PLAY, then picks <b>Join Game</b> on you in Steam"]).map((t) => `<li>${t}</li>`).join("");
   $$(".char small").forEach((e) => { e.textContent = dll ? e.dataset.dll : e.dataset.py; });
   $("#modeItem").textContent = dll ? "Use classic co-op (old)" : "Use in-game co-op (new)";
   $("#tagline").textContent = dll ? "The host plays Sora, the friend plays Roxas. Same world, same enemies, shared progress."
@@ -54,6 +69,10 @@ function render() {
 
 $$(".char").forEach((b) => b.addEventListener("click", () => set("play_as", b.dataset.char)));
 $$("#segConn button").forEach((b) => b.addEventListener("click", () => set("local_mode", b.dataset.v === "local")));
+$$("#segHow button").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.v === "steam" && !cfg.steam_ok) { toast("Steam friends need the Steam version of the game"); return; }
+  set("conn", b.dataset.v);
+}));
 $$("#segRole button").forEach((b) => b.addEventListener("click", () => set("role", b.dataset.v)));
 $$(".toggle input").forEach((i) => i.addEventListener("change", () => set(i.dataset.key, i.checked)));
 $$(".name-input").forEach((i) => i.addEventListener("input", () => {
@@ -141,11 +160,11 @@ function applyState(s) {
   $("#leaveBtn").disabled = s.leaveBtn.disabled;
   const joining = cfg.role === "join";
   const online = !cfg.local_mode;
-  $("#codeBox").classList.toggle("hidden", !(s.code && online && !joining));
+  $("#codeBox").classList.toggle("hidden", !(s.code && online && !joining) || steamOn());
   $("#codeDisplay").textContent = s.code || "";
-  $("#codeInput").classList.toggle("hidden", !(online && joining && cfg.relay));
-  $("#addrInput").classList.toggle("hidden", !(online && joining && !cfg.relay));
-  $("#lobbySub").textContent = cfg.local_mode ? "Both games on this PC"
+  $("#codeInput").classList.toggle("hidden", !(online && joining && cfg.relay) || steamOn());
+  $("#addrInput").classList.toggle("hidden", !(online && joining && !cfg.relay) || steamOn());
+  $("#lobbySub").textContent = steamOn() ? "No codes: your friend joins you through Steam" : cfg.local_mode ? "Both games on this PC"
     : joining ? "Enter your friend's code, then Join" : "Host, then share the code";
   const pl = (el, text, fallback) => {
     el.querySelector(".pname").textContent = text || fallback;
@@ -156,7 +175,7 @@ function applyState(s) {
   pl($("#pPeer"), s.lobbyPeer, "Friend: waiting for the lobby");
   const note = $("#lobbyNote");
   note.textContent = s.lobbyNote || (s.inLobby ? "" : "Both open the lobby, press Ready, and the game starts for both at once.");
-  note.className = "note " + (s.lobbyNote ? s.noteColor : "");
+  note.className = "note code-only " + (s.lobbyNote ? s.noteColor : "") + (steamOn() ? " hidden" : "");
 
   // update banner
   const ub = $("#updateBanner");

@@ -98,6 +98,7 @@
       <div class="menu hidden" id="moreMenu">
         <button data-act="mode" id="modeItem">Use classic co-op (old)</button>
         <button data-act="echo" class="py-only">Solo echo test</button>
+        <button data-act="check">Check for updates</button>
         <button data-act="logs">Copy logs (for bug reports)</button>
         <button data-act="mods">Open Mods Manager</button>
         <button data-act="folder">Set game folder&hellip;</button>
@@ -117,7 +118,7 @@
   <section class="lobby glass" id="lobbyCard">
     <div class="lobby-head">
       <div>
-        <div class="label">Lobby</div>
+        <div class="label" id="lobbyLabel">Lobby</div>
         <div class="lobby-sub" id="lobbySub">Start together, at the same moment</div>
       </div>
       <div class="code-box" id="codeBox">
@@ -129,14 +130,19 @@
       <input class="code-input" id="codeInput" maxlength="4" placeholder="CODE" spellcheck="false">
       <input class="code-input wide hidden" id="addrInput" placeholder="Friend's address" spellcheck="false">
     </div>
+    <div class="seg conn-seg dll-only" id="segHow">
+      <button data-v="steam">Steam friend</button>
+      <button data-v="code">Lobby code</button>
+    </div>
     <label class="name-row"><span>Display name</span>
       <input class="name-input" maxlength="20" placeholder="Type your name" spellcheck="false"></label>
-    <div class="players">
+    <ol class="steps steam-only" id="steamSteps"></ol>
+    <div class="players code-only">
       <div class="player" id="pMe"><span class="dot"></span><span class="pname">You</span></div>
       <div class="player" id="pPeer"><span class="dot"></span><span class="pname">Friend</span></div>
     </div>
-    <div class="note" id="lobbyNote"></div>
-    <div class="lobby-actions">
+    <div class="note code-only" id="lobbyNote"></div>
+    <div class="lobby-actions code-only">
       <button class="btn" id="lobbyBtn">Host lobby</button>
       <button class="btn" id="readyBtn">Ready</button>
       <button class="btn ghost" id="leaveBtn">Leave</button>

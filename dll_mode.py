@@ -151,15 +151,36 @@ def uninstall(openkh):
     return False
 
 
-def write_game_ini(game_dir, role, code="", local_port=27711):
-    """kh2coop.ini next to the game's .exe: the settings the DLL reads at its start."""
+def steam_version(game_dir):
+    """The Steam version of the game (the Epic one has no Steam in it, so no Steam friends)."""
+    return bool(game_dir) and os.path.exists(os.path.join(game_dir, "steam_api64.dll"))
+
+
+def write_game_ini(game_dir, role, code="", local_port=27711, steam=False):
+    """kh2coop.ini next to the game's .exe: the settings the DLL reads at its start. True if it changed."""
+    if steam:   # the games connect by themselves (steam_link.cpp): the friend picks Join Game on the host in Steam
+        return _write_ini(game_dir, ["[kh2coop]", "PEER=steam", "PREPARE=0",
+                                     "ROLE=" + ("friend" if role == "join" else "host")])
     code = "".join(c for c in (code or "") if c.isalnum()) or "twobecomeone"
     if len(code) < 6:
         code = (code * 6)[:6]
     lines = ["[kh2coop]", "PEER=local", "PREPARE=0", f"JOIN_CODE={code}"]
     if role == "join":
         lines.append(f"LOCAL_IP=127.0.0.1:{local_port}")
-    open(os.path.join(game_dir, GAME_INI), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    return _write_ini(game_dir, lines)
+
+
+def _write_ini(game_dir, lines):
+    path, text = os.path.join(game_dir, GAME_INI), "\n".join(lines) + "\n"
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return False
+    except OSError:
+        pass
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return True
 
 
 def remove_game_ini(game_dir):

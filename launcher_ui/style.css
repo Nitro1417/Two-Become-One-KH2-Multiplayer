@@ -261,3 +261,8 @@ svg { width: 18px; height: 18px; fill: currentColor; }
 .name-row input { width: 170px; padding: 7px 10px; border-radius: 9px; background: rgba(0, 0, 0, .35); border: 1px solid var(--line-hi); outline: none; }
 .name-row input:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(232, 180, 80, .15); }
 .field .hint { display: block; margin-top: 6px; color: var(--ink-3); font-size: 12px; }
+.conn-seg { display: flex; margin: 10px 0; }
+.conn-seg button { flex: 1; }
+.steps { margin: 6px 0 4px; padding-left: 22px; font-size: 13px; line-height: 1.45; color: var(--ink-2); }
+.steps li { margin: 7px 0; padding-left: 4px; }
+.steps b { color: var(--ink); }

@@ -22,11 +22,12 @@ PORT = 27015
 SIGNAL_URL = "viaduct.proxy.rlwy.net:44996"
 RELAY_URL  = SIGNAL_URL   # kept for backward compat with launcher imports
 SEND_EVERY = 0.5
+WAKE_TRIES = 5         # tries to reach the lobby server, 3 s apart
 PEER_STALE = 3.0       # seconds without a message: the other player has left the lobby
 COUNTDOWN = 3.0
 # What both players need the same of (a version check: a mismatch is shown, not refused)
 VERSION_FILES = ("main.py", "anim_hook.py", "party_sync.py", "revive.py", "form_standin.py", "net.py",
-                 "make_v2_mod.py", "lua/kh2coop.lua")
+                 "make_v2_mod.py", "lua/kh2coop.lua", "dll/out/kh2coop.dll")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Sockets of a P2PLobby still connecting (its constructor blocks, up to 10 min waiting for a joiner), so the launcher
 # can let go of UDP 27015 before main.py binds it.
@@ -205,16 +206,6 @@ class P2PLobby:
         sig_host, _, sig_port_s = signal_url.rpartition(":")
         sig_host = sig_host or signal_url
         sig_port = int(sig_port_s) if sig_port_s.isdigit() else 7420
-        try:
-            sig = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self._mine.append(sig)
-            _pending.add(sig)
-            sig.settimeout(10)
-            sig.connect((socket.gethostbyname(sig_host), sig_port))
-        except OSError as exc:
-            self.error = f"can't reach server: {exc}"
-            return
-
         # ── create UDP socket and discover our public endpoint via STUN ──
         try:
             udp_port = PORT if role == "host" else 0
@@ -231,15 +222,44 @@ class P2PLobby:
                 s.close()
             return
 
+        # ── connect to signal server ──────────────────────────────────────
+        # Asleep (a free host stops a quiet server), it can refuse or drop the first tries while it starts.
+        first = {"role": "host", "ep": my_ep} if role == "host" else {"role": "join", "code": code.upper(), "ep": my_ep}
+        sig = r = None
+        for attempt in range(WAKE_TRIES):
+            if udp.fileno() < 0:   # (Leave was pressed)
+                self.error = "left the lobby"
+                return
+            try:
+                sig = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self._mine.append(sig)
+                _pending.add(sig)
+                sig.settimeout(10)
+                sig.connect((socket.gethostbyname(sig_host), sig_port))
+                self._jsend(sig, first)
+                r = self._jrecv(sig, timeout=10)
+                if r:
+                    break
+                exc = "no answer"
+            except OSError as e:
+                exc = e
+            sig.close()
+            if attempt < WAKE_TRIES - 1:
+                time.sleep(3)
+        if not r:
+            udp.close()
+            self.error = f"the lobby server is down right now, try again later ({exc})"
+            return
+
         # ── handshake with signal server ──────────────────────────────────
         try:
             if role == "host":
-                self._jsend(sig, {"role": "host", "ep": my_ep})
-                r = self._jrecv(sig, timeout=10)
                 if "error" in r:
                     self.error = f"server: {r['error']}"
                     sig.close(); udp.close(); return
-                self.code = r.get("code", "")
+                if not r.get("code"):   # it took the connection and hung up: the host is up, our server on it isn't
+                    raise OSError("no code")
+                self.code = r["code"]
                 if on_code:
                     on_code(self.code)
                 # wait for joiner (server sends peer ep once they connect)
@@ -248,14 +268,15 @@ class P2PLobby:
                     self.error = "no one joined the lobby"
                     sig.close(); udp.close(); return
             else:
-                self._jsend(sig, {"role": "join", "code": code.upper(), "ep": my_ep})
-                r = self._jrecv(sig, timeout=10)
                 if "error" in r:
                     self.error = "lobby not found — check the code"
                     sig.close(); udp.close(); return
+                if "peer" not in r:
+                    raise OSError("no answer")
                 self.code = code.upper()
         except OSError as exc:
-            self.error = f"server error: {exc}"
+            self.error = ("lost the lobby server while waiting: press Host lobby again" if self.code and role == "host"
+                          else f"the lobby server is down right now, try again later ({exc})")
             sig.close(); udp.close()
             return
 

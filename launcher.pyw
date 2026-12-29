@@ -242,6 +242,11 @@ class WebLauncher(L.Launcher):
         return {"needed": bool(self.install_todo) or self.installing, "busy": self.installing,
                 "noGame": self.install_todo == ["game"], "text": self.install_text, "frac": self.install_frac}
 
+    def check_for_updates(self):
+        """The arrow menu > Check for updates."""
+        self.set_status("Checking for updates...", L.S_INFO)
+        threading.Thread(target=self._check_update, args=(True,), daemon=True).start()
+
     def copy_logs(self):
         """⌄ menu > Copy logs: the newest logs in a zip on the Desktop, the file on the clipboard (logs_pack.py)."""
         import logs_pack
@@ -333,6 +338,9 @@ class Api:
             d = {k: getattr(app, v).get() for k, v in SETTING_VARS.items()}
             d.update(version=L.VERSION, relay=bool(L.RELAY_URL), discord=DISCORD,
                      repo=L.GITHUB_REPO, game_dir=L.find_game_dir(app.settings.get("game_dir", "")) or "")
+            import dll_mode
+            d["steam_ok"] = dll_mode.steam_version(d["game_dir"])
+            d["conn"] = "code" if app.settings.get("conn") == "code" else "steam"
             try:
                 d["version_txt"] = open(os.path.join(HERE, "version.txt"), encoding="utf-8").read().strip()
             except OSError:
@@ -345,6 +353,12 @@ class Api:
 
     def set(self, key, value):
         def do():
+            if key == "conn":   # "steam" (a Steam friend) or "code" (the lobby)
+                app.settings["conn"] = value
+                if value == "steam" and (app.lobby or getattr(app, "_lobby_connecting", False)):
+                    app.leave_lobby()
+                app.save_settings()
+                return
             getattr(app, SETTING_VARS[key]).set(value)
             if key.startswith("dll_"):
                 app.settings[key] = value
@@ -361,7 +375,8 @@ class Api:
     def action(self, name):
         fn = {"start": app.start, "stop": app.stop, "echo": app.echo_test, "lobby": app.open_lobby,
               "ready": app.toggle_ready, "leave": app.leave_lobby, "mods": app.open_mods_manager,
-              "unpatch": app.unpatch, "update": app.do_update, "install": app.run_install, "logs": app.copy_logs}.get(name)
+              "unpatch": app.unpatch, "update": app.do_update, "install": app.run_install, "logs": app.copy_logs,
+              "check": app.check_for_updates}.get(name)
         if fn:
             on_loop(fn)
         elif name == "folder":

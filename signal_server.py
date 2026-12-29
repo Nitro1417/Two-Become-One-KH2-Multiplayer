@@ -86,7 +86,20 @@ def relay_frames(src: socket.socket, dst: socket.socket):
 
 # ── connection handler ──────────────────────────────────────────────────────
 
+def keep_awake(conn: socket.socket):
+    """TCP keepalive every 60 s: a free host (Railway) puts a server that sends nothing for 5 minutes to sleep, which
+    would drop a host still waiting for their friend. The players' launchers don't see these packets."""
+    try:
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (("TCP_KEEPIDLE", 60), ("TCP_KEEPINTVL", 60), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, name):
+                conn.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+    except OSError:
+        pass
+
+
 def handle(conn: socket.socket, addr):
+    keep_awake(conn)
     try:
         msg  = jrecv(conn, timeout=20)
         role = msg.get("role", "")
