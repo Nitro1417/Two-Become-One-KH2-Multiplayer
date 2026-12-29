@@ -18,6 +18,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 SKIP_DIRS = ("tools/ghidra/", "tools/ida/", "tools/re/", "build/", "dll/build/", "dll/out/")   # developer-only
+# The source is on GitHub (the release's tag), and Defender guessed "Wacatac.H!ml" at the v1.0.1 zip that held it.
+SKIP_DIRS += ("dll/src/", "dll/tests/", "tools/make_labels/", "tools/okhbuild_src/", "tools/tbo_exe_src/")
 BUILT = ("dll/out/kh2coop.dll", "dll/out/make_labels", "tools/okhbuild")
 PY_SKIP = {"Lib/site-packages", "Lib/test", "Lib/idlelib", "Lib/ensurepip", "Lib/venv", "Lib/pydoc_data",
            "Lib/lib2to3", "Lib/tkinter/test", "Doc", "include", "libs",
@@ -26,7 +28,8 @@ PACKAGES = ["pywebview", "pillow"]
 # Not needed by the player (left out to keep the zip small enough to send): Pillow's AVIF codec, the test modules.
 # Pillow's fonts (only the old Tk launcher's title used them, with a fallback) and WebP; sqlite; Tk's demos and the
 # time zone tables (Tcl's clock). Discord's upload limit is 20 MB.
-DROP = ("PIL/_avif.", "PIL/_imagingft.", "PIL/_webp.", "/tests/", "/__pycache__/", "DLLs/_test", "NEWS.txt",
+# pip's little .exe starters (site-packages/bin) are never run, and antivirus programs distrust them.
+DROP = ("site-packages/bin/", "PIL/_avif.", "PIL/_imagingft.", "PIL/_webp.", "/tests/", "/__pycache__/", "DLLs/_test", "NEWS.txt",
         "DLLs/sqlite3.dll", "DLLs/_sqlite3.", "Lib/sqlite3/", "Lib/turtledemo/", "Lib/turtle.py",
         "tcl/tk8.6/demos/", "tcl/tk8.6/images/", "tcl/tcl8.6/tzdata/")
 UNUSED = ("banner.png", "crown_silver.png")  # no longer shown anywhere
