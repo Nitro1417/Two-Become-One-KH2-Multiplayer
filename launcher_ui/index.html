@@ -129,6 +129,8 @@
       <input class="code-input" id="codeInput" maxlength="4" placeholder="CODE" spellcheck="false">
       <input class="code-input wide hidden" id="addrInput" placeholder="Friend's address" spellcheck="false">
     </div>
+    <label class="name-row"><span>Display name</span>
+      <input class="name-input" maxlength="20" placeholder="Type your name" spellcheck="false"></label>
     <div class="players">
       <div class="player" id="pMe"><span class="dot"></span><span class="pname">You</span></div>
       <div class="player" id="pPeer"><span class="dot"></span><span class="pname">Friend</span></div>
@@ -158,8 +160,9 @@
   <div class="panel glass">
     <h2>Settings</h2>
     <div class="field">
-      <label>Your name in the lobby</label>
-      <input id="nameInput" maxlength="20" placeholder="Player" spellcheck="false">
+      <label>Display name</label>
+      <input class="name-input" maxlength="20" placeholder="Player" spellcheck="false">
+      <small class="hint">Shown to your friend in the lobby and in the game. A change shows in the game the next time you press Play.</small>
     </div>
     <div class="toggles">
       <label class="toggle dll-only"><input type="checkbox" data-key="dll_twin"><span class="sw"></span>

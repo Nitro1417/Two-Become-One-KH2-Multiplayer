@@ -12,6 +12,10 @@
 //     companion rule (bench 2026-10-06, Goofy/Donald KO'd through the game's HP
 //     change): in a fight they stay down; once it ends they get up ~6-7 s later
 //     with a quarter of their max HP (Goofy 7/30, Donald 5/21).
+//   - Boss fights (DOWN_BOSS_TIMER=0, default; Nitro1417's rule 2026-12-27): no timer. A Cure or an item gets the player up
+//     (the other player's, Donald's or Goofy's), or 6 s after the boss is beaten. Both down = Game Over and the
+//     Mickey roll, as always. A boss = a live enemy with a boss model (B_...). If the other player leaves the room or
+//     the link is gone, nobody can heal: the usual timer runs from then.
 //   - 252/253 are the motions of the Mickey rescue (forced-Mickey bench
 //     2026-10-06: Sora lies in 252 while Mickey fights, gets up in 253 after
 //     Healing Light). The game keeps them in Mickey's motion set only; the KH2
@@ -145,6 +149,12 @@ using PFN_EffectStart = std::uint64_t(__fastcall*)(std::uintptr_t, std::uint64_t
                                                    std::uintptr_t);
 PFN_EffectStart g_realEffectStart = nullptr;
 std::uint32_t g_downs = 0, g_revives = 0, g_bothDown = 0, g_hitsDropped = 0, g_healsDropped = 0, g_healRevives = 0;
+bool g_bossTimer = false;          // KH2COOP_DOWN_BOSS_TIMER=1: the usual timer in boss fights too
+bool g_bossFight = false;          // a boss was seen alive in this fight
+bool g_bossHold = false;           // this down has no timer now (logged at each change)
+std::uint64_t g_bossSeen = 0;      // the last frame a live boss updated (0 = none)
+std::uint16_t g_bossRoom = 0xFFFF;
+constexpr int kBossGoneFrames = 60;
 std::uint32_t g_moveSaves = 0;  // lethal hits left at 1 HP while a boss move held our Sora (TODO 1.320)
 
 // The game's HP change does nothing (gains or hits) on an actor with +0x9B8 bit 2 ("dead", set at its death;
@@ -204,6 +214,46 @@ bool PartnerOut() {
     if (!AvatarLinkPeerNow(p)) return false;  // no news: keep waiting (the timer still runs)
     if (p.world != ReadExe<std::uint8_t>(game::kNow) || p.room != ReadExe<std::uint8_t>(game::kNow + 1)) return false;
     return p.downed || p.hp <= 0;
+}
+
+// The other player is in our room, or a short silence hides it: it can still come and heal us.
+bool PartnerHere() {
+    PeerPose p;
+    if (!(LinkWaits() ? AvatarLinkPeerLast(p) : AvatarLinkPeerNow(p)) || !p.hasActor) return false;
+    return p.world == ReadExe<std::uint8_t>(game::kNow) && p.room == ReadExe<std::uint8_t>(game::kNow + 1);
+}
+
+// From every actor's update: a live enemy with a boss model.
+void NoteBoss(std::uintptr_t actor) {
+    if (g_bossTimer || g_bossSeen == g_frame) return;
+    std::uint32_t team = 0;
+    std::uintptr_t row = 0, stats = 0;
+    char model[2] = {};
+    std::int32_t hp = 0;
+    if (!ReadAny(actor + game::kActorTeam, &team) || team != 2 || !ReadAny(actor + game::kObjRow, &row) || !row ||
+        !ReadAny(row + 8, &model) || model[0] != 'B' || model[1] != '_')
+        return;
+    if (ReadAny(actor + game::kActorStats, &stats) && stats && ReadAny(stats, &hp) && hp > 0) g_bossSeen = g_frame;
+}
+
+bool BossAlive() { return g_bossSeen && g_frame - g_bossSeen <= kBossGoneFrames; }
+
+// Once a frame: the fight stays a boss fight while a boss lives or the battle goes on (a phase with the boss away).
+void BossFightFrame() {
+    const auto room = static_cast<std::uint16_t>(ReadExe<std::uint8_t>(game::kNow) << 8 | ReadExe<std::uint8_t>(game::kNow + 1));
+    const bool was = g_bossFight;
+    if (room != g_bossRoom || !ReadExe<std::uint8_t>(game::kInField)) {
+        g_bossRoom = room;
+        g_bossSeen = 0;
+        g_bossFight = false;
+    } else if (ReadExe<std::uint8_t>(game::kOpenMenu) != 0xFF) {
+        if (g_bossSeen) ++g_bossSeen;  // nothing updates in a menu
+    } else {
+        g_bossFight = BossAlive() || (g_bossFight && ReadExe<std::uint32_t>(game::kBattle) != 0);
+    }
+    if (was != g_bossFight)
+        Log("downed: %s", g_bossFight ? "a boss fight: a down has no timer, it takes a heal"
+                                      : "the boss fight is over: the usual down timer");
 }
 
 // Weapons of our Sora: visible -> put away (the handler's own method), or report whether any is out.
@@ -435,6 +485,7 @@ std::uint64_t __fastcall HookEffectStart(std::uintptr_t actor, std::uint64_t id,
 void GoUp(const char* why) {
     g_state = State::Up;
     g_mickeyHold = false;
+    g_bossHold = false;
     g_fullGetUp = false;
     g_weaponHold = false;
     g_actor = 0;
@@ -482,6 +533,7 @@ void DownedInit() {
     g_on = EnvInt("KH2COOP_DOWNED", 1) == 1;
     if (!g_on) return;
     g_downFrames = EnvInt("KH2COOP_DOWN_SECONDS", 30) * 60;
+    g_bossTimer = EnvInt("KH2COOP_DOWN_BOSS_TIMER", 0) == 1;
     g_fxTrace = EnvInt("KH2COOP_FX_TRACE", 0) == 1;
     if (g_fxTrace)
         HookFunction(kPoolAlloc, kPoolAllocBytes, sizeof(kPoolAllocBytes), reinterpret_cast<void*>(HookPoolAlloc),
@@ -528,6 +580,8 @@ void DownedReviveNow(const char* why) {
 // Getting up counts as up for the other game: we already have HP back and can't be hurt. Sending "down"
 // for it made the other game's lethal hit a real death (bench 2026-10-06 23:27:57: friend hit for 18 at HP 2
 // while the host was in its get-up motion -> the friend alone at Game Over).
+bool DownedBossFight() { return g_on && g_bossFight; }
+
 bool DownedIsLying() { return g_on && g_state == State::Down; }
 
 bool DownedInterceptDamage(std::uintptr_t actor, int delta, int react, int* hpOut) {
@@ -600,6 +654,7 @@ bool DownedBlocksMotion(std::uintptr_t actor) {
 
 void DownedAfterUpdate(std::uintptr_t actor) {
     if (!g_on) return;
+    NoteBoss(actor);
     if (g_copyHeld.at && (actor == g_copyBlades[0] || actor == g_copyBlades[1]) && live::Same(g_copyHeld)) {
         WeaponsOut(g_copyHeld.at, true);  // after the Keyblade's own re-show, as for ours below (TODO 1.407)
         return;
@@ -806,6 +861,7 @@ void DownedFrame() {
     if (!g_on) return;
     ++g_frame;
     CopyHoldFrame();
+    if (!g_bossTimer) BossFightFrame();
     if (g_frame % 600 == 0 && g_downs)
         Log("downed: downs %u, revives %u (by a heal %u), both down %u, hits dropped while down %u, heals dropped %u, "
             "Keyblade flashes skipped %u", g_downs, g_revives, g_healRevives, g_bothDown, g_hitsDropped, g_healsDropped,
@@ -872,6 +928,15 @@ void DownedFrame() {
             return;
         }
         bool battle = ReadExe<std::uint32_t>(game::kBattle) != 0;
+        // A boss fight: the timer stands at its start while the other player is here, so it runs in full once they leave.
+        const bool hold = g_bossFight && PartnerHere();
+        if (hold) g_since = g_frame;
+        if (hold != g_bossHold)
+            Log(hold ? "downed: a boss fight: no timer, down until a heal"
+                     : g_bossFight ? "downed: the other player isn't here to heal: the usual timer starts (%d s)"
+                                   : "downed: the boss fight is over: up soon (%d s at most)", g_downFrames / 60);
+        g_bossHold = hold;
+        battle = battle || (g_bossFight && BossAlive());  // our own battle state can drop while we lie
         g_calmSince = battle ? 0 : (g_calmSince ? g_calmSince : g_frame);
         if (g_frame - g_since >= static_cast<std::uint64_t>(g_downFrames) ||
             (g_calmSince && g_frame - g_calmSince >= kAfterBattleFrames))

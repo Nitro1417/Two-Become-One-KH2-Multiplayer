@@ -8,6 +8,7 @@ namespace kh2coop {
 void DownedInit();                         // from AvatarLinkInit
 void DownedFrame();                        // from OnFrame (game thread)
 bool DownedIsDown();                       // our Sora is down or getting up
+bool DownedBossFight();                    // a boss is fought in our room: a down has no timer
 bool DownedIsLying();                      // our Sora is down and not yet getting up (sent to the peer)
 // HP loss on any actor: true = handled here (our Sora: dropped while down, or a lethal hit left at 1 HP).
 bool DownedInterceptDamage(std::uintptr_t actor, int delta, int react, int* hpOut);

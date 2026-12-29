@@ -56,7 +56,10 @@ $$(".char").forEach((b) => b.addEventListener("click", () => set("play_as", b.da
 $$("#segConn button").forEach((b) => b.addEventListener("click", () => set("local_mode", b.dataset.v === "local")));
 $$("#segRole button").forEach((b) => b.addEventListener("click", () => set("role", b.dataset.v)));
 $$(".toggle input").forEach((i) => i.addEventListener("change", () => set(i.dataset.key, i.checked)));
-$("#nameInput").addEventListener("input", (e) => set("name", e.target.value));
+$$(".name-input").forEach((i) => i.addEventListener("input", () => {
+  $$(".name-input").forEach((o) => { if (o !== i) o.value = i.value; });
+  set("name", i.value);
+}));
 $("#codeInput").addEventListener("input", (e) => {
   e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
   set("code", e.target.value);
@@ -201,8 +204,8 @@ async function loadNews() {
 async function boot(a) {
   api = a;
   cfg = await api.init();
-  $("#ver").textContent = "v" + (cfg.version_txt || cfg.version);
-  $("#nameInput").value = cfg.name || "";
+  $("#ver").textContent = "v" + (cfg.version_txt || cfg.version).replace(/^v/, "");
+  $$(".name-input").forEach((i) => { i.value = cfg.name || ""; });
   $("#codeInput").value = (cfg.code || "").slice(0, 4);
   $("#addrInput").value = cfg.address || "";
   $("#gameDir").textContent = cfg.game_dir || "Not found: press Change and pick the game's folder";

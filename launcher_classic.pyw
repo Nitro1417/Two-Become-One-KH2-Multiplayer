@@ -64,6 +64,39 @@ def python_exe():
     return exe
 
 
+def replace_file(dest, data):
+    """Write an updated file. The same bytes: left alone. In use (our own python\\ folder runs this launcher): Windows
+    lets a loaded file be renamed, not written, so the old one steps aside as .old (removed at the next start)."""
+    try:
+        with open(dest, "rb") as f:
+            if f.read() == data:
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    try:
+        with open(dest, "wb") as f:
+            f.write(data)
+    except PermissionError:
+        old = dest + ".old"
+        if os.path.exists(old):
+            os.remove(old)
+        os.rename(dest, old)
+        with open(dest, "wb") as f:
+            f.write(data)
+
+
+def remove_old_files(folder):
+    """The .old files an update left in our own python folder."""
+    for top, _, files in os.walk(os.path.join(folder, "python")):
+        for f in files:
+            if f.endswith(".old"):
+                try:
+                    os.remove(os.path.join(top, f))
+                except OSError:
+                    pass
+
+
 GAME_FOLDER = "KINGDOM HEARTS -HD 1.5+2.5 ReMIX-"
 GAME_DOCS = os.path.join("My Games", "KINGDOM HEARTS HD 1.5+2.5 ReMIX")
 # Who you play decides the mods: the Sora player sees the other player as Roxas (kh2coop/v2-roxas); the Roxas player
@@ -986,6 +1019,7 @@ class Launcher:
 
     # --- auto-update --------------------------------------------------------------------------------------
     def _check_update(self):
+        remove_old_files(HERE)
         try:
             import urllib.request
             url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -1050,9 +1084,7 @@ class Launcher:
                     if member.endswith("/"):
                         os.makedirs(dest, exist_ok=True)
                     else:
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        with z.open(member) as src, open(dest, "wb") as dst:
-                            shutil.copyfileobj(src, dst)
+                        replace_file(dest, z.read(member))
             os.remove(tmp)
             open(os.path.join(HERE, "version.txt"), "w", encoding="utf-8").write(tag)
             self.root.after(0, lambda: self._update_lbl.configure(text=f"  Rebuilding OpenKH mod files..."))
@@ -1065,6 +1097,8 @@ class Launcher:
     def _post_install_rebuild(self):
         """Rebuild both kh2coop OpenKH mod variants then trigger a silent Mods Manager build.
         Returns None on full success, or a short string to show in the update banner."""
+        if self.dll_mode.get():
+            return None   # (PLAY installs the new DLL and its files itself)
         py = python_exe()
         game_dir = find_game_dir(self.settings.get("game_dir", ""))
         if not game_dir:

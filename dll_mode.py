@@ -177,10 +177,17 @@ PLAYER_OPTIONS = {"dll_twin": ("CUTSCENE_TWIN", True), "dll_auto_limit": ("AUTO_
                   "dll_dev_logs": ("DEV_LOGS", True)}
 
 
+def display_name(name):
+    """What the game's font can show (notices.cpp leaves the rest out)."""
+    keep = "".join(c for c in name.replace("_", " ") if c.isascii() and (c.isalnum() or c in " .-!?'()"))
+    return keep.strip()[:20].strip()
+
+
 def write_player_ini(game_dir, settings):
     """Set our options in kh2coop_player.ini, keeping its comments and every other key (the DLL fills the rest)."""
     path = os.path.join(game_dir, PLAYER_INI)
     want = {key: "1" if settings.get(name, default) else "0" for name, (key, default) in PLAYER_OPTIONS.items()}
+    want["PLAYER_NAME"] = display_name(settings.get("name", ""))
     try:
         lines = open(path, encoding="utf-8").read().splitlines()
     except OSError:

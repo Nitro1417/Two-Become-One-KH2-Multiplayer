@@ -21,6 +21,7 @@
 #include "game.hpp"
 #include "liveness.hpp"
 #include "mickey_sync.hpp"
+#include "notices.hpp"
 #include "party_hud.hpp"
 #include "follow.hpp"
 #include "free_roam.hpp"
@@ -1178,6 +1179,8 @@ void DrainReceive() {
             GummiFlightOnPacket(buf, n);
         } else if (magic == 0x6F32484B) {  // "KH2o": the friend's fight at the host's arrival (world_sync.cpp)
             WorldSyncOnHandover(buf, n);
+        } else if (magic == 0x6932484B) {  // "KH2i": the other player's display name (notices.cpp)
+            NoticesOnPacket(buf, n);
         } else if (magic == 0x7732484B) {  // "KH2w": the other player's story event (free_roam.cpp)
             FreeRoamOnPacket(buf, n);
         } else if (magic == 0x4B32484B) {  // "KH2K": the host skipped a cutscene (skip_sync.cpp)
@@ -1437,6 +1440,7 @@ void AvatarLinkLockRole() {
     MickeySyncInit(host);
     StorySyncInit(host);
     FreeRoamInit(host);
+    NoticesInit(host);
     SpawnStepInit(host);
     CrownInit(host);
     SkipSyncInit(host);

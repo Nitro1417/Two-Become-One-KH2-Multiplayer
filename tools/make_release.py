@@ -5,7 +5,7 @@
 What goes in:
   - the repo's files (git ls-files, plus untracked files that aren't ignored), minus the developer-only folders below
   - the built pieces git doesn't keep: dll/out/kh2coop.dll, dll/out/make_labels/, tools/okhbuild/
-  - python/: a private copy of this PC's Python (3.12, with tkinter) and pywebview + Pillow + numpy in its
+  - python/: a private copy of this PC's Python (3.12, with tkinter) and pywebview + Pillow in its
     site-packages, so the player installs no Python. "Two Become One.exe" uses python\\pythonw.exe first.
 No game files: the launcher's INSTALL makes everything that holds something of the game on the player's own PC.
 """
@@ -75,6 +75,8 @@ def main():
     print(f"{len(set(files))} mod files")
     copy_python(os.path.join(stage, "python"))
     print("python copied, packages installed")
+    if version != "test":   # the launcher compares it with the newest release's tag
+        open(os.path.join(stage, "version.txt"), "w", encoding="utf-8").write(version)
     out = os.path.join(BUILD, f"TwoBecomeOne-{version}.zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for top, _, fs in os.walk(stage):

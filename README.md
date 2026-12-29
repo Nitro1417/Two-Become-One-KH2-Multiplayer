@@ -12,95 +12,39 @@ Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player 
 
 ## Features
 
-- **Live co-op** — both players appear in each other's worlds as a third party member
-- **Shared progress** — story flags, chests, munny, and items sync between players
-- **Enemy sync** — the host's enemies drive the other player's world
-- **Revive system** — getting hit to 0 HP puts you in a KO state; your partner can revive you with Cure instead of a Game Over
-- **Drive Forms** — your partner's Drive forms appear on your screen
-- **Partner HUD** — the other player's HP gauge shows on your screen
-- **Quick boot** — starting from the launcher skips the copyright screen and the long title intro, straight to the title menu
-- **Co-op saves** — a second set of 99 save slots just for co-op, on a **Co-op** tab of the Load screen (see Controls); your solo saves are never touched
-- **Lobby** — both players see each other's character and readiness before starting; a countdown kicks off the run at the same time
-- **Themed launcher** — double-click `launcher.pyw` to start, no terminal needed; auto-updates when a new release is out
+- **Play together or apart**: explore any world on your own; press **F6** to meet up with the other player
+- **Shared enemies and bosses**: both of you fight the same enemies. Walk into your partner's fight and it carries on as it was
+- **Shared story**: progress either player makes reaches the other's save
+- **Down instead of dead**: at 0 HP you go down and get up after 30 seconds, or sooner with a Cure or an item. **In boss fights there is no timer**: the other player, Donald or Goofy has to heal you. Both down is a Game Over, or Mickey
+- **Your name in the game**: set a display name in the launcher; it shows when you join, leave or go down
+- **Sora and Roxas**: the host plays Sora, the friend plays Roxas, with HD models and faces
+- **Co-op saves**: LOAD (CO-OP) on the title screen; your solo saves are never touched
+- **Launcher**: one-click INSTALL, a lobby with codes, automatic updates, and **Copy logs** for bug reports
 
 ---
 
-## Requirements
+## Setup (both players)
 
-- Kingdom Hearts II Final Mix (Steam)
-- [OpenKH Mod Manager](https://github.com/OpenKH/OpenKh) with **Panacea** enabled
-- [Python 3.10+](https://www.python.org/downloads/) — tick **"Add Python to PATH"** during install
-- The **Roxas player** also needs [Roxas Complete](https://github.com/GeminiHero/Roxas-Complete-OpenKH) enabled in the Mod Manager
+You need Kingdom Hearts HD 1.5+2.5 ReMIX on PC and a copy of the game each.
 
----
-
-## Setup
-
-### One-time (both players)
-
-1. Install OpenKH Mod Manager and run its setup wizard — point it at your KH2 Steam install and enable Panacea
-2. Install Python 3.10+ with "Add Python to PATH" checked
-3. Download this repo (green **Code → Download ZIP** button) and extract it somewhere
-
-### Build the mod files (do this once, or after any update)
-
-The host (Roxas player) runs:
-```
-python make_v2_mod.py "<path to your openkh folder>" --sora
-python make_v2_mod.py "<path to your openkh folder>"
-```
-
-This builds two mod folders inside `<openkh>\mods\kh2\kh2coop\`:
-- `v2-sora` — for the **Roxas player** (the host)
-- `v2-roxas` — for the **Sora player** (the friend)
-
-Then in OpenKH Mod Manager:
-- **Roxas player**: enable `kh2coop/v2-sora` and `GeminiHero/Roxas-Complete-OpenKH`, then press Build
-- **Sora player**: enable `kh2coop/v2-roxas`, then press Build
-
----
+1. Download the zip from the [latest release](https://github.com/Nitro1417/Two-Become-One-KH2-Multiplayer/releases/latest) and unzip it anywhere
+2. Open **Two Become One.exe**
+3. Press **INSTALL** once. It downloads and sets up what's missing (OpenKH with Panacea, .NET, Roxas Complete) and extracts the game files it needs from your own copy, which takes about 10-20 minutes
 
 ## Every session
 
-1. Double-click `launcher.pyw` on both PCs
-2. Pick your character (Sora or Roxas) and role (Host or Join)
-3. The **Sora player** types the host's IP address
-4. Click **Open lobby** on both PCs (host first) — you'll see each other's name and character
-5. Both press **Ready**, then the launcher counts down and starts automatically
-6. Both players load a save (or start a new game) — co-op connects on its own once you're in
-
-> **Tip:** The host can find their IP by opening Command Prompt and running `ipconfig`. Use the IPv4 address. If you're not on the same network, the host needs UDP port **27015** forwarded.
-
----
-
-## Controls
-
-| Key | Action |
-|-----|--------|
-| F6 | Teleport to the other player's location (if "Always travel together" is off) |
-| L1 / R1 (Load screen) | Switch between your normal saves (**Load**) and your co-op saves (**Co-op**) |
-| L2 / R2 (Load screen) | Page through the save slots (the game's own L1 / R1 paging, moved) |
-
-**Co-op saves:** they're kept in `KHIIFM_MP.png`, next to the game's own `KHIIFM_WW.png` in `Documents\My Games\KINGDOM HEARTS HD 1.5+2.5 ReMIX\Steam\<id>\`, and Steam Cloud syncs them like your normal saves. Load a save from the Co-op tab and every save you make in that run goes to the co-op slots. The Co-op tab only works when the game is started from the launcher. Without the launcher the Load screen still shows the tab, but L1 / R1 do nothing.
-
----
+1. Type your **display name** and pick your character: the host is Sora, the friend is Roxas
+2. The host presses **Host lobby** and sends the code; the friend types it in and joins
+3. Both press **Ready**, and the game starts for both of you
+4. Load a save from **LOAD (CO-OP)**
 
 ## Updating
 
-The launcher checks for new releases automatically on startup. When an update is available a gold banner appears at the top — click **Install** and restart.
+The launcher looks for new releases when it opens and shows a banner. Both players need the same version.
 
-To release an update (for the host/developer): push your changes, then create a GitHub Release with a version tag (e.g. `v1.1`) and attach a zip of this folder as an asset.
+## Something went wrong?
 
----
-
-## Troubleshooting
-
-| Problem | Fix |
-|---------|-----|
-| Launcher says mod isn't built | Run `make_v2_mod.py` and press Build in the Mod Manager |
-| Can't connect | Check the IP address; make sure UDP 27015 is open on the host's firewall/router |
-| Game crashes on Drive Form | Both players need to be on the same version of the mod files |
-| Patches left after a crash | Click **Remove leftover patches** in the launcher before the next session |
+Open the arrow menu next to PLAY, choose **Copy logs (for bug reports)**, and paste the file in the [Discord](https://discord.gg/CtEfZQmGVh).
 
 ---
 

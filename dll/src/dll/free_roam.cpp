@@ -13,14 +13,15 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "avatar_link.hpp"
 #include "common.hpp"
 #include "follow.hpp"
 #include "game.hpp"
-#include "link_menu.hpp"
 #include "link_watch.hpp"
+#include "notices.hpp"
 
 namespace kh2coop {
 namespace {
@@ -42,9 +43,7 @@ struct Place {
     std::uint16_t programs[3] = {0xFFFF, 0xFFFF, 0xFFFF};
 };
 
-using PFN_InfoBar = void(__fastcall*)(const std::uint8_t*);
-PFN_InfoBar g_infoBar = nullptr;
-bool g_on = false, g_host = false;
+bool g_on = false;
 Place g_peer, g_offer;
 ULONGLONG g_offerAt = 0;
 bool g_offerShown = true;
@@ -83,13 +82,6 @@ bool Apart() {
     return g_peer.world != 0xFF && (g_peer.world != o.world || g_peer.room != o.room);
 }
 
-void Say(const char* text) {
-    static std::uint8_t buf[96];
-    if (!g_infoBar) return;
-    LinkMenuEncode(text, buf, sizeof(buf));
-    g_infoBar(buf);
-}
-
 void Join() {
     const bool offer = g_offerAt && GetTickCount64() - g_offerAt < kOfferMs;
     const Place to = offer ? g_offer : g_peer;
@@ -109,21 +101,18 @@ void Join() {
         g_offerAt = 0;
     } else {
         Log("free roam: F6: can't join now: %s", why ? why : "?");
-        Say("You can't travel right now.");
+        NoticeSay("You can't travel right now.");
     }
 }
 
 }  // namespace
 
-void FreeRoamInit(bool host) {
-    g_host = host;
+void FreeRoamInit(bool /*host*/) {
     g_on = EnvInt("KH2COOP_FREE_ROAM", 1) == 1;
     if (!g_on) {
         Log("free roam: off (FREE_ROAM=0): the friend follows the host's rooms");
         return;
     }
-    if (std::memcmp(reinterpret_cast<const void*>(ExeBase() + game::kInfoBar), "\x40\x53\x48\x83\xEC\x20", 6) == 0)
-        g_infoBar = reinterpret_cast<PFN_InfoBar>(ExeBase() + game::kInfoBar);
     Log("free roam: on: both players explore on their own; story events offer F6 to the other player; F6 meets up");
 }
 
@@ -164,8 +153,11 @@ void FreeRoamFrame() {
         g_inScene = scene;
         if (!g_offerShown && InField() && !scene) {
             g_offerShown = true;
-            if (Apart())
-                Say(g_host ? "Roxas is at a story event: press F6 to join." : "Sora is at a story event: press F6 to join.");
+            if (Apart()) {
+                char text[80];
+                std::snprintf(text, sizeof(text), "%s is at a story event: press F6 to join.", NoticePeerName());
+                NoticeSay(text);
+            }
         }
         const bool f6 = Front() && (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
         if (f6 && !g_f6Down && InField() && !LinkLost()) Join();

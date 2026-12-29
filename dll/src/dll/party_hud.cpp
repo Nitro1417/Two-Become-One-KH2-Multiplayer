@@ -382,9 +382,14 @@ void __fastcall HookPlayerGaugeUpdate(void* gauge) {
     auto* flags = reinterpret_cast<volatile std::uint32_t*>(actor + game::kActorFlags);
     bool wasDead = (*flags & kFlagDead) != 0;
     *flags |= kFlagDead;
+    // The 1 HP a down keeps (0 would be the game's own death) isn't shown: the ring reads 0, as the peer's does above.
+    auto* hp = reinterpret_cast<volatile std::int32_t*>(ReadAt<std::uintptr_t>(actor + game::kActorStats));
+    const std::int32_t real = hp ? *hp : 0;
+    if (hp) *hp = 0;
     __try {
         g_realPlayerGaugeUpdate(gauge);
     } __finally {
+        if (hp) *hp = real;
         if (!wasDead) *flags &= ~kFlagDead;
     }
 }

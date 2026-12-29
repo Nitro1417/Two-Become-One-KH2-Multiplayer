@@ -52,6 +52,7 @@
 #include "aggro.hpp"
 #include "follow.hpp"
 #include "free_roam.hpp"
+#include "notices.hpp"
 #include "gummi_flight.hpp"
 #include "gummi_menu.hpp"
 #include "load_barrier.hpp"
@@ -190,7 +191,7 @@ wchar_t g_iniPath[MAX_PATH] = {};        // empty = no kh2coop.ini
 wchar_t g_playerIniPath[MAX_PATH] = {};  // empty = no kh2coop_player.ini (defaults)
 
 constexpr const char* kPlayerKeys[] = {"DOWN_SECONDS", "ACHIEVEMENTS", "CUTSCENE_TWIN", "DIAG_HUD", "AUTO_LIMIT",
-                                       "DEV_LOGS",     "REVENGE_MULT", "COPY_HUD_DRIVE"};
+                                       "DEV_LOGS",     "REVENGE_MULT", "COPY_HUD_DRIVE", "PLAYER_NAME"};
 
 // The test logs (TODO 7.3, your pick 2026-11-14): log only, so each PC may differ. One left unset follows the personal
 // DEV_LOGS switch (default 1 while the mod is tested); a value of its own still wins (a bench turning one on or off).
@@ -205,8 +206,11 @@ constexpr char kPlayerIniTemplate[] =
     "; Mod updates never replace it. Delete it to get the defaults back (the mod writes a new one).\r\n"
     "; The connection and the co-op features that must match on both PCs are in kh2coop.ini.\r\n"
     "[player]\r\n"
+    "; your display name, shown in the other player's game (letters, numbers, spaces; 20 at most)\r\n"
+    "PLAYER_NAME=\r\n"
     "; seconds you stay down after a lethal hit before getting up by yourself\r\n"
-    "; (you also get up 6 s after the fight ends, whichever comes first)\r\n"
+    "; (you also get up 6 s after the fight ends, whichever comes first; in boss fights there is\r\n"
+    "; no timer: a Cure or an item gets you up, from the other player, Donald or Goofy)\r\n"
     "DOWN_SECONDS=30\r\n"
     "; Steam achievements while co-op is set up: 0 = blocked, 1 = allowed\r\n"
     "ACHIEVEMENTS=0\r\n"
@@ -1016,6 +1020,7 @@ extern "C" __declspec(dllexport) void OnFrame() {
         CrowdSyncFrame();
         FollowFrame();
         FreeRoamFrame();
+        NoticesFrame();
         GummiMenuFrame();
         GummiFlightFrame();
         SpawnStepFrame();

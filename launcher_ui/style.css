@@ -255,3 +255,9 @@ svg { width: 18px; height: 18px; fill: currentColor; }
 
 .toast { position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); z-index: 30; padding: 10px 18px; border-radius: 99px;
   background: var(--glass-hi); border: 1px solid var(--line-hi); backdrop-filter: blur(14px); animation: drop .25s ease; }
+
+/* the display name (lobby card, and Settings) */
+.name-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; font-size: 13px; color: var(--ink-2); }
+.name-row input { width: 170px; padding: 7px 10px; border-radius: 9px; background: rgba(0, 0, 0, .35); border: 1px solid var(--line-hi); outline: none; }
+.name-row input:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(232, 180, 80, .15); }
+.field .hint { display: block; margin-top: 6px; color: var(--ink-3); font-size: 12px; }
