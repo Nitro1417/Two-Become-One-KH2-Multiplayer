@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
