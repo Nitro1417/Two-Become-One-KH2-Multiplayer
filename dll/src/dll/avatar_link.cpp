@@ -483,6 +483,7 @@ std::int32_t g_offsets[128];  // localMs - senderMs per packet (clock offset + t
 int g_offsetCount = 0, g_offsetNext = 0;
 std::uint32_t g_lastArrivalMs = 0;
 int g_interpMs = 100;
+bool g_interpAuto = false;  // no INTERP_MS set: TunePlaybackDelay picks it
 
 struct RemoteView {
     bool seen = false;
@@ -775,6 +776,42 @@ std::uint32_t WallPlaybackTarget() {
     std::int32_t offset = g_offsets[0];
     for (int i = 1; i < g_offsetCount; ++i) offset = (std::min)(offset, g_offsets[i]);
     return NowMs() - static_cast<std::uint32_t>(offset) - static_cast<std::uint32_t>(g_interpMs);
+}
+
+// Two Become One: the playback delay follows the link instead of a fixed 100 ms (a two-PC game over Steam 2026-12-29: at
+// 50 ms the data would have run out in 0.42 % of the moments, at 100 in 0.12 %). Each frame: how late the packets of the
+// last two seconds came against the fastest (the third latest: one or two strays don't count), plus kDelaySpareMs for a
+// lost packet and our own frame. Up at once in small steps, down slowly and only after kDelayHoldMs of a calmer link.
+constexpr int kDelayMinMs = 50, kDelayMaxMs = 150, kDelaySpareMs = 35;
+constexpr std::uint32_t kDelayHoldMs = 10000;
+
+void TunePlaybackDelay() {
+    static std::uint32_t lastMs = 0, stallMs = 0, needMs = 0, stepMs = 0, logMs = 0;
+    static int need = 100, logged = 100;
+    const std::uint32_t now = NowMs();
+    // A stop of our own game (a load, a hitch) makes every packet look late: not the link's doing.
+    if (now - lastMs > 60) stallMs = now;
+    lastMs = now;
+    if (!g_interpAuto || g_offsetCount < 128 || now - g_lastArrivalMs > 500 || now - stallMs < 2500) return;
+    std::int32_t low = g_offsets[0], top[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
+    for (int i = 0; i < g_offsetCount; ++i) {
+        std::int32_t v = g_offsets[i];
+        low = (std::min)(low, v);
+        for (std::int32_t& t : top)
+            if (v > t) std::swap(v, t);
+    }
+    const int want = std::clamp(static_cast<int>(top[2] - low) + kDelaySpareMs, kDelayMinMs, kDelayMaxMs);
+    if (want >= need || now - needMs > kDelayHoldMs) need = want, needMs = now;
+    // 1 ms at a time, so the copy's speed changes by a few % at most while it moves.
+    if (need != g_interpMs && now - stepMs >= (need > g_interpMs ? 33u : 100u)) {
+        g_interpMs += need > g_interpMs ? 1 : -1;
+        stepMs = now;
+    }
+    if (std::abs(g_interpMs - logged) >= 10 && now - logMs > 10000) {
+        Log("avatar link: playback delay now %d ms (the link needs %d)", g_interpMs, need);
+        logged = g_interpMs;
+        logMs = now;
+    }
 }
 
 std::uint32_t PlaybackTarget() {
@@ -1421,7 +1458,9 @@ void AvatarLinkLockRole() {
         if (g_sim) g_simQueue.resize(8192);
         std::srand(GetCurrentProcessId());
     }
-    g_interpMs = EnvInt("KH2COOP_INTERP_MS", 100);
+    const int interp = EnvInt("KH2COOP_INTERP_MS", -1);
+    g_interpAuto = interp < 0;
+    g_interpMs = g_interpAuto ? 100 : interp;
     g_debug = EnvInt("KH2COOP_DEBUG", 0) == 1;
     // Role: the host owns the world (rooms, enemies); the friend follows. ROLE (our benches and launchers) wins; else
     // who joined someone, or has the host's IP in its settings file, is the friend (your picks 2026-12-07, 12-21).
@@ -1669,6 +1708,7 @@ void AvatarLinkFrame() {
     DrainReceive();
     // Feed the puppet every frame while data is fresh; after 2 s of silence
     // stop, so the puppet's own staleness rule takes over.
+    TunePlaybackDelay();
     g_playClock.Step(WallPlaybackTarget(), "the playback time");  // this frame's, for the copy here and every reader
     if (g_historyCount > 0 && NowMs() - g_lastArrivalMs < 2000) PuppetOnPeerPose(PoseAtPlayback());
     if (++g_frames % 600 == 0) {  // about every 10 s

@@ -4738,10 +4738,11 @@ void GrabSyncShowRide(std::uintptr_t board, std::uintptr_t rider, int motion) {
             reinterpret_cast<PFN_MotionStep>(exe + game::kSetMotion)(board + 0x158, 0, 0.0f, 0.0f);
             return;
         }
-        if (holder && !on) {  // our own Sora rides it (both got on at once): the copy rides without it
-            if (g_refusedLogs++ < 20)
-                Log("grab sync: the other player's ride not shown on our %s: it carries another actor (ours)",
-                    Model(board));
+        // Our own Sora rides it (both got on at once): the copy gets one of its own, and keeps it to the ride's end.
+        if (StandInBoardOn(rider) || (holder && !on)) {
+            StandInBoard(board, rider, motion);
+            if (g_refusedLogs++ < 5)
+                Log("grab sync: our %s carries our Sora: the other player's ride goes on a board of its own", Model(board));
             return;
         }
         if (!on) {

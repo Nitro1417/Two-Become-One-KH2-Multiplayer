@@ -2002,6 +2002,7 @@ std::uint32_t g_rideLogs = 0, g_rideEndLogs = 0;
 // A kept ride ends (see Kept::ride): our board lets go of the copy, if it's still that board.
 void EndRide(const Kept& k) {
     __try {
+        if (k.ride) StandInBoardOff();
         if (!k.ride || !IsSource(k.ride, k.rideObj)) return;
         GrabSyncShowRide(k.ride, k.actor, -1);
         if (g_rideEndLogs++ < 40)
@@ -2248,7 +2249,7 @@ void PlaySpell(const Event& e) {
 constexpr float kNearSource = 500.0f;
 
 bool IsSource(std::uintptr_t a, std::uint32_t obj) {
-    return a && live::Listed(a) && ObjId(a) == obj && ReadPtr(a + game::kActorMotCtrl + 0x10) == a;
+    return a && live::Listed(a) && ObjId(a) == obj && ReadPtr(a + game::kActorMotCtrl + 0x10) == a && !StandInIsBoard(a);
 }
 
 // A capture's source in our game: our copy world sync paired with the host's actor, else the actor at the same address.
@@ -2277,7 +2278,7 @@ std::uintptr_t CaptureSource(const Event& e, bool& paired) {
         float bestGap = kNearSource * kNearSource;
         std::uintptr_t c = ReadAt<std::uintptr_t>(ExeBase() + game::kListHead);
         for (int n = 0; c && n < 512; ++n, c = DecodeHandle(ReadAt<std::uint32_t>(c + game::kNextActor))) {
-            if (c == copy || ObjId(c) != e.sourceObj || ReadPtr(c + game::kActorMotCtrl + 0x10) != c) continue;
+            if (c == copy || StandInIsBoard(c) || ObjId(c) != e.sourceObj || ReadPtr(c + game::kActorMotCtrl + 0x10) != c) continue;
             const float* at = reinterpret_cast<const float*>(c + 0x40) + 12;
             float dx = at[0] - me[0], dy = at[1] - me[1], dz = at[2] - me[2], gap = dx * dx + dy * dy + dz * dz;
             if (gap < bestGap) best = c, bestGap = gap;

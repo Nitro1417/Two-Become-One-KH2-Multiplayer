@@ -121,6 +121,20 @@ constexpr std::uint8_t kSetupBaseBytes[] = {0x41, 0xB9, 0x01, 0x00, 0x00, 0x00};
 constexpr std::uint8_t kDecodeHandleBytes[] = {0x85, 0xC9, 0x75, 0x03, 0x33, 0xC0, 0xC3, 0xE9};
 constexpr std::uintptr_t kFriendGauge1 = 0xABD258; // -> friend gauge 1 (list entry 2)
 constexpr std::uint32_t kGaugeSize = 0x1710;
+// Two Become One: before the prologue's first fights the player has no HP / MP on the HUD. The player's set-up
+// (exe+0x3A7A40) puts bits 2 (HP) and 4 (MP) in its stat block's +0x25C, and its gauge's set-up (exe+0x17FE50,
+// exe+0x17F270) then hides those parts, leaving the ring and the face. A friend gauge has no such step (disasm
+// 2026-12-29). Read: one HP and one MP part of the player's own gauge; written: the same parts of the third gauge.
+constexpr std::uintptr_t kPlayerGauge = 0xABD248;                        // -> the player's own gauge
+constexpr std::uintptr_t kPlayerHpPart = 0x1F40, kPlayerMpPart = 0x2D40;
+// Its ring is then another sequence (137): a thin circle instead of the empty bar's thick one. The third gauge's ring
+// plays the same one, smaller (your report 2026-12-29: 'it still shows the bars').
+constexpr std::uintptr_t kPlayerRing = 0x1D40, kPartSeq = 0x1D4;
+constexpr float kThinRingScale = 0.6f;
+constexpr std::uintptr_t kPartOffsetX = 0x1C0;
+constexpr int kThinRingX = 21, kThinRingY = -67;  // from the player's gauge, where that sequence draws, to the third's
+constexpr std::uintptr_t kFriendHpParts[] = {0xB70, 0xDC0, 0x570, 0x1010, 0x770};
+constexpr std::uintptr_t kFriendMpParts[] = {0x1260, 0x14B0, 0x970};
 constexpr std::uintptr_t kElemNext = 0x8, kElemFlags = 0x10, kElemGroup = 0x14;
 constexpr std::uint32_t kElemHudBits = 0x2 | 0x100;  // set per group by the HUD's hide / pause calls (exe+0x166BD0 / 0x167310)
 constexpr int kThirdIndex = 2;                          // position: one height above friend gauge 1 (index 1)
@@ -237,6 +251,7 @@ live::Held g_copyHeld;
 std::uintptr_t g_thirdGiven = 0;   // what its refresh was last handed
 volatile std::uint32_t g_thirdFlagWord = 0;  // its list flags (bit 0 = refresh, bit 4 = HP changed)
 std::uint32_t g_thirdHudBits = ~0u;          // the hide / pause bits last copied to its parts
+bool g_thirdNoHp = false, g_thirdNoMp = false;  // its HP / MP parts hidden, as our own gauge's are
 // Hit events. A 'hit byte' = a count << 2 | the event's flag bit (1-3): it changes with every event played.
 std::uint8_t g_ownHit = 0;         // our Sora's gauge (list entry 0), for the pose packet
 std::uint8_t g_memberHit[2] = {};  // friend gauges 0 and 1 (list entries 1, 2): the host sends them
@@ -620,6 +635,44 @@ void DriveFaulted() {
     Log("hud: the other Sora's Drive gauge: the game's Drive code faulted on it; hidden until the next HUD");
 }
 
+// The third gauge shows HP / MP only while our own gauge does. After its update: the refresh in there un-hides every
+// part of the group. Parts come back only if they were hidden here, and only while it shows someone.
+void MatchOwnBars(std::uintptr_t gauge) {
+    std::uintptr_t own = 0;
+    std::uint32_t hp = 0, mp = 0;
+    if (!ReadAny(ExeBase() + kPlayerGauge, &own) || !own || !ReadAny(own + kPlayerHpPart + kElemFlags, &hp) ||
+        !ReadAny(own + kPlayerMpPart + kElemFlags, &mp))
+        return;
+    if (!*reinterpret_cast<const std::uintptr_t*>(gauge + kGaugeActor)) return;  // nobody shown: all hidden already
+    const bool noHp = (hp & kSpriteHidden) != 0, noMp = (mp & kSpriteHidden) != 0;
+    auto set = [gauge](const auto& parts, bool hide, bool was) {
+        if (!hide && !was) return;
+        for (std::uintptr_t part : parts) {
+            auto* f = reinterpret_cast<std::uint32_t*>(gauge + part + kElemFlags);
+            *f = hide ? *f | kSpriteHidden : *f & ~kSpriteHidden;
+        }
+    };
+    set(kFriendHpParts, noHp, g_thirdNoHp);
+    set(kFriendMpParts, noMp, g_thirdNoMp);
+    std::uint32_t ring = 0;
+    const std::uintptr_t root = gauge + kGaugeRoot;
+    if ((noHp || g_thirdNoHp) && ReadAny(own + kPlayerRing + kPartSeq, &ring) && ring && ring < 0x400) {
+        if (!noHp) ring = kSeqIdle;
+        if (*reinterpret_cast<const std::uint32_t*>(root + kPartSeq) != ring) {
+            reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uint32_t)>(ExeBase() + kPlaySeq)(root, ring);
+            *reinterpret_cast<std::uint32_t*>(root + kPartNextSeq) = noHp ? ~0u : kSeqIdle;
+        }
+        *reinterpret_cast<float*>(root + kSpriteScale) = noHp ? kThinRingScale : 1.0f;
+        *reinterpret_cast<std::int32_t*>(root + kPartOffsetX) = noHp ? kThinRingX : 0;
+        *reinterpret_cast<std::int32_t*>(root + kPartOffsetY) = g_thirdStep * g_thirdPlace + (noHp ? kThinRingY : 0);
+    }
+    static int logged = 0;
+    if ((noHp != g_thirdNoHp || noMp != g_thirdNoMp) && logged++ < 40)
+        Log("hud: third gauge: HP %s, MP %s, as on our own gauge", noHp ? "hidden" : "shown", noMp ? "hidden" : "shown");
+    g_thirdNoHp = noHp;
+    g_thirdNoMp = noMp;
+}
+
 // Its update (vtable +8, every frame from the HUD's task for it): never with an actor it shouldn't show (a
 // stale one may have lost its stat block); a change of actor goes through the gauge's own refresh event.
 void __fastcall ThirdGaugeUpdate(void* gauge) {
@@ -634,6 +687,7 @@ void __fastcall ThirdGaugeUpdate(void* gauge) {
         }
         GaugeUpdateFor(gauge, g_realGaugeUpdate ? g_realGaugeUpdate
                                                 : reinterpret_cast<PFN_GaugeUpdate>(ExeBase() + kGaugeUpdate));
+        MatchOwnBars(reinterpret_cast<std::uintptr_t>(gauge));
         DriveStep(reinterpret_cast<std::uintptr_t>(gauge));
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         if (g_driveStepping) DriveFaulted();
@@ -666,6 +720,7 @@ void BuildThird() {
         SetSetupBase(1);
         g_thirdBuilt = true;
         g_thirdHudBits = ~0u;
+        g_thirdNoHp = g_thirdNoMp = false;
         g_thirdPlace = kThirdIndex;  // where the set-up put it
         g_thirdStep = *reinterpret_cast<const std::int32_t*>(g_third + kGaugeRoot + kPartOffsetY) / kThirdIndex;
         Log("hud: third gauge built (HUD build %d): index %d, group %d, offset (%d, %d)", g_hudInits, kThirdIndex,
@@ -1021,6 +1076,9 @@ void PartyHudFrame() {
                 g_peerHitKnown = false;  // its count may start again
                 return 0u;
             }
+            // Loading a room, it has no Sora: its hit byte and HP read 0 then, and the old hit byte coming back with its
+            // Sora played as a new hit on every room change (a two-PC game 2026-12-29).
+            if (!peer.hasActor) return 0u;
             std::uint32_t events = 0;
             if (peer.hudHit != g_peerHit || !g_peerHitKnown) {  // its own gauge played a hit event: the same one here
                 if (g_peerHitKnown && (peer.hudHit & 3)) {

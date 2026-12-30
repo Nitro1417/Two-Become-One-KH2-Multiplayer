@@ -1360,6 +1360,8 @@ void SceneSyncOurTick(std::uintptr_t actor) {
         static_cast<unsigned long long>(result));
 }
 
+bool SceneSyncWaitsAtSpot() { return g_black; }
+
 void SceneSyncInit(bool host) {
     if (EnvInt("KH2COOP_SCENE_SYNC", 1) != 1) {
         Log("scene sync: off (SCENE_SYNC=0)");

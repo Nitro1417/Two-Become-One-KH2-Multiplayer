@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
@@ -170,6 +170,25 @@ def documents():
     return os.path.join(os.path.expanduser("~"), "Documents")
 
 
+def game_script():
+    """Where LuaBackend loads the Python mode's script (lua/kh2coop.lua) from."""
+    return os.path.join(documents(), GAME_DOCS, "scripts", "kh2", "kh2coop.lua")
+
+
+def remove_game_script():
+    """DLL mode: the Python mode's script must not run. With no main.py it looks for the partner by itself, and what
+    it takes for him it moves away every frame: a HUD part in crashes on 2026-12-29. Only our own file; True if gone."""
+    path = game_script()
+    try:
+        with open(path, "rb") as f:
+            if not f.read(200).startswith(b"-- KH2 online co-op"):
+                return False
+    except FileNotFoundError:
+        return False
+    os.remove(path)
+    return True
+
+
 def mods_manager_exe(openkh):
     """The OpenKH Mods Manager: in the OpenKH folder, or (newer releases) its Apps folder. None if not found."""
     for d in (openkh or "", os.path.join(openkh or "", "Apps")):
@@ -204,7 +223,7 @@ def mods_manager_running():
     return "openkh.tools.modsmanager.exe" in out.lower()
 
 
-def check_setup(game_dir, play_as="sora"):
+def check_setup(game_dir, play_as="sora", for_dll=False):
     """(problems, notes, OpenKH folder): what keeps co-op from working for the player who plays `play_as`, read from
     Panacea's settings, the Mods Manager's list of enabled mods and the files it built. Installs the co-op game script
     if it's missing or old."""
@@ -249,14 +268,18 @@ def check_setup(game_dir, play_as="sora"):
     except OSError:
         pass
     script = os.path.join(HERE, "lua", "kh2coop.lua")
-    target = os.path.join(documents(), GAME_DOCS, "scripts", "kh2", "kh2coop.lua")
+    target = game_script()
     try:
-        if not os.path.exists(target) or open(target, "rb").read() != open(script, "rb").read():
+        if for_dll:
+            if remove_game_script():
+                notes.append(f"Removed the Python mode's game script ({target}): DLL mode doesn't use it.")
+        elif not os.path.exists(target) or open(target, "rb").read() != open(script, "rb").read():
             os.makedirs(os.path.dirname(target), exist_ok=True)
             open(target, "wb").write(open(script, "rb").read())
             notes.append(f"Installed the co-op game script ({target}).")
     except OSError as e:
-        problems.append(f"Couldn't install the co-op game script to {target}: {e}")
+        problems.append(f"Couldn't remove the Python mode's game script {target}: {e}" if for_dll else
+                        f"Couldn't install the co-op game script to {target}: {e}")
     return problems, notes, openkh
 
 
@@ -1585,9 +1608,14 @@ class Launcher:
         def fail(msg):
             self.root.after(0, lambda: (self.write(f"DLL mode: {msg}"), self.set_status(msg, S_ERR),
                                         self.start_btn.configure(state="normal")))
-        openkh = check_setup(game_dir, self.play_as.get())[2]
+        openkh = check_setup(game_dir, self.play_as.get(), for_dll=True)[2]
         if not openkh:
             return fail("Couldn't find the OpenKH folder")
+        if os.path.exists(game_script()):
+            try:
+                remove_game_script()
+            except OSError as e:
+                return fail(f"Couldn't remove the old game script {game_script()}: {e}")
         try:
             changed = dll_mode.install(openkh)
         except (OSError, RuntimeError) as e:
@@ -1819,7 +1847,8 @@ class Launcher:
         openkh = self.openkh
         if not openkh:
             game_dir = find_game_dir(self.settings.get("game_dir", ""))
-            openkh = check_setup(game_dir, self.play_as.get())[2] if game_dir else None
+            openkh = check_setup(game_dir, self.play_as.get(),
+                                 for_dll=self.dll_mode.get())[2] if game_dir else None
         exe = mods_manager_exe(openkh)
         if mods_manager_running():
             self.set_status("The Mods Manager is already open")

@@ -32,6 +32,12 @@
 // Whoever leaves first gets screen 4, queued under their closing Start menu (no world frame); 'Back to Menu' opens the
 // Start menu again as a new session. Both out: screen 4 and the wait screen close. Nothing here presses a button in a
 // Start menu: only the player closes it.
+//
+// Two Become One: the above only with SHARED_MENU=1. By default each player's Start menu is their own (a two-PC game
+// 2026-12-29: a look at the munny held the other player, once for four minutes) and the other plays on. The phase is
+// still sent: enemies leave a player in their menu alone (aggro.cpp) and hits on their copy count for nothing
+// (puppet.cpp). A Host in the menu runs no enemies, so a Client who gets into a fight in the same room meanwhile has the
+// wait screen until the Host is out. A fight pause only reaches a player in the same room.
 
 #include <windows.h>
 
@@ -47,6 +53,7 @@
 #include "link_menu.hpp"
 #include "link_watch.hpp"
 #include "pause_sync.hpp"
+#include "puppet.hpp"
 
 namespace kh2coop {
 namespace {
@@ -72,6 +79,7 @@ enum : std::uint8_t { kPhaseOut = 0, kPhaseMenu = 1, kPhaseWaiting = 2, kPhaseHe
 
 bool g_on = false;
 std::uint64_t g_frame = 0;
+bool g_sharedMenu = false;             // SHARED_MENU
 bool g_localPaused = false;
 std::uint64_t g_pausedSince = 0;       // the frame it opened
 std::uint32_t g_epoch = 0;             // our player's own pause changes
@@ -130,6 +138,12 @@ std::uint64_t g_tutorialSince = 0;
 // shortcut: 3 s for the other game's window to appear (0.7 s apart on two PCs); after it we close alone. Upgrade: the
 // other game's script telling it opens none.
 constexpr std::uint64_t kTutorialGrace = 180;
+// Two Become One: a player away from their PC must not hold the other for good (a two-PC game 2026-12-29: 9 minutes, until
+// the game was closed). The held close goes on after kTutorialHoldMs; the next windows then wait kTutorialAwayMs, until
+// the other player presses in one again.
+constexpr ULONGLONG kTutorialHoldMs = 10000, kTutorialAwayMs = 1000;
+ULONGLONG g_tutorialHeldAt = 0;
+bool g_tutorialAway = false;
 
 void Send() {
     Packet p {kMagic, kVersion, AvatarLinkBuild(), g_epoch, static_cast<std::uint8_t>(g_localPaused),
@@ -139,6 +153,11 @@ void Send() {
 }
 
 const char* WaitingLine() { return AvatarLinkIsHost() ? "Waiting for the Client." : "Waiting for the Host."; }
+
+bool PeerInOurRoom() {
+    PeerPose p;
+    return AvatarLinkPeerLast(p) && p.world == ReadExe<std::uint8_t>(game::kNow) && p.room == ReadExe<std::uint8_t>(game::kNow + 1);
+}
 
 void SetPhase(std::uint8_t phase, std::uint32_t session, const char* why) {
     if (phase == g_phase && session == g_session) return;
@@ -162,7 +181,7 @@ void StartMenuFrame(std::uint8_t menu) {
     ReadAny(ExeBase() + game::kMenuTask, &task);
     ReadAny(ExeBase() + game::kMenuScene, &scene);
     const bool lost = LinkLost();  // their last phase stands, but we act on none of it until they're back
-    const bool theirMenu = !lost && g_remotePhase == kPhaseMenu;
+    const bool theirMenu = g_sharedMenu && !lost && g_remotePhase == kPhaseMenu;
     const std::uint16_t raw = InputRawButtons();
 
     // Our followed menu takes no Cross, Circle or Start until they are let go: a button held for the game (an attack)
@@ -247,6 +266,12 @@ void StartMenuFrame(std::uint8_t menu) {
         return;
     }
     if (g_remoteSession > g_seenMax) g_seenMax = g_remoteSession;
+    if (!g_sharedMenu) {
+        if (g_phase == kPhaseOut && menu == kMenuNone && !LinkMenuUp() && !AvatarLinkIsHost() && PeerInOurRoom() &&
+            !DownedIsDown() && ReadExe<std::uint32_t>(game::kBattle) && ReadExe<std::uint8_t>(game::kInField))
+            SetPhase(kPhaseHeld, g_remoteSession, "a fight here, and the Host, whose game runs it, is in their Start menu");
+        return;
+    }
     // A quick tap (your pick 2026-11-26, 'Opener waits'): our player left this session before the other game's menu
     // opened; it waits on screen 4 all the same.
     if (g_phase == kPhaseOut && g_leftSession && g_remoteSession == g_leftSession) g_backWanted = true;
@@ -344,8 +369,16 @@ std::uintptr_t g_windowUpdating = 0;  // the tutorial window whose update runs n
 // Why our window needn't wait for the other player (any longer); nullptr = it waits.
 const char* TutorialGo() {
     if (!g_lastPacketMs || LinkLost()) return "the other game isn't connected";
-    if (g_remoteTutorial == kTutorialReady) return "both players pressed";
-    if (g_remoteTutorial == kTutorialReading) return nullptr;
+    if (g_remoteTutorial == kTutorialReady) {
+        g_tutorialAway = false;
+        return "both players pressed";
+    }
+    if (g_remoteTutorial == kTutorialReading) {
+        if (!g_tutorialHeld || GetTickCount64() - g_tutorialHeldAt < (g_tutorialAway ? kTutorialAwayMs : kTutorialHoldMs))
+            return nullptr;
+        g_tutorialAway = true;
+        return "the other player hasn't pressed for too long";
+    }
     if (g_tutorialPeerSeen) return "the other game's window is closed";
     return g_frame - g_tutorialSince > kTutorialGrace ? "the other game has no window" : nullptr;
 }
@@ -364,6 +397,7 @@ void __fastcall HookTutorialClose(std::uintptr_t window) {
         if (!go) {
             if (g_tutorialHeld) return;
             g_tutorialHeld = true;
+            g_tutorialHeldAt = GetTickCount64();
             Log("pause sync: tutorial window: our player pressed; waiting for the other player");
             // In the window itself: it hides the INFO bar. It keeps the pointer, so the text is static.
             static std::uint8_t text[64];
@@ -417,7 +451,9 @@ void Press() {
 void PauseSyncInit() {
     if (EnvInt("KH2COOP_PAUSE_SYNC", 1) != 1) return;
     g_on = InputInjectEnable();
-    Log("pause sync: %s", g_on ? "on (the combat and cutscene pause and the Start menu are shared)"
+    g_sharedMenu = EnvInt("KH2COOP_SHARED_MENU", 0) == 1;
+    Log("pause sync: %s", g_on ? g_sharedMenu ? "on (the combat and cutscene pause and the Start menu are shared)"
+                                              : "on (the combat and cutscene pause are shared; the Start menu is each player's own)"
                                : "OFF: the input hook could not be installed");
     static const std::uint8_t kUpdateBytes[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x33, 0xC9};
     static const std::uint8_t kCloseBytes[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x83, 0xB9, 0x60, 0x02, 0x00, 0x00, 0x01};
@@ -448,9 +484,17 @@ void PauseSyncOnPacket(const char* buf, int n) {
     g_remotePaused = p.paused != 0;
     g_peerRetry = p.retry != 0;
     Log("pause sync: the other player %s the combat pause", g_remotePaused ? "opened" : "closed");
+    if (!PeerInOurRoom() && !GummiFlightFlying()) {  // their fight, elsewhere: ours goes on
+        Log("pause sync: they're in another room: not ours to match");
+        return;
+    }
     g_want = g_remotePaused;
     g_wantActive = true;
     g_tries = 0;
+}
+
+bool PauseSyncPeerInMenu() {
+    return g_on && !g_sharedMenu && g_remotePhase == kPhaseMenu && !LinkLost() && GetTickCount64() - g_lastPacketMs <= kStaleMs;
 }
 
 void PauseSyncOnPeerRestart() {
@@ -479,7 +523,7 @@ int PauseSyncScreen(const char** line) {
         return 3;
     }
     // Their fight pause, which our Start press didn't (or couldn't) follow: no request pending and no pause of ours.
-    if (GetTickCount64() - g_lastPacketMs > kStaleMs || !g_remotePaused || g_wantActive || g_localPaused) return 0;
+    if (GetTickCount64() - g_lastPacketMs > kStaleMs || !g_remotePaused || g_wantActive || g_localPaused || !PeerInOurRoom()) return 0;
     *line = AvatarLinkIsHost() ? "The Client paused." : "The Host paused.";
     return 3;
 }

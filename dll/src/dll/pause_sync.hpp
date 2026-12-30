@@ -8,6 +8,7 @@ namespace kh2coop {
 void PauseSyncInit();                          // from AvatarLinkInit
 void PauseSyncOnPacket(const char* buf, int n);  // a "KH2P" packet from the peer
 void PauseSyncFrame();
+bool PauseSyncPeerInMenu();                    // the other player is in their own Start menu, our game goes on
 void PauseSyncOnPeerRestart();                 // the other game restarted                         // from OnFrame (game thread)
 // The screen pause sync wants (TODO 1.286), with its line under the title: 4 PAUSE with 'Back to Menu' (we left the
 // shared Start menu first), 3 the wait screen (our game opened no Start menu for the other player's: 'Waiting for the

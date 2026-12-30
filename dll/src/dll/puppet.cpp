@@ -20,6 +20,7 @@
 #include "companion_heal.hpp"
 #include "companion_sync.hpp"
 #include "common.hpp"
+#include "pause_sync.hpp"
 #include "downed.hpp"
 #include "game.hpp"
 #include "grab_sync.hpp"
@@ -49,6 +50,10 @@ constexpr std::uintptr_t kPerEntityUpdate = 0x3BFD30;  // (actor)
 constexpr std::uint8_t kPerEntityUpdateBytes[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xD9};
 constexpr std::uintptr_t kFriendAi = 0x1B0020;         // friend vtable +0x10: (typeHandler, actor)
 constexpr std::uint8_t kFriendAiBytes[] = {0x48, 0x8B, 0xCA, 0xE9, 0x38, 0x36, 0x21, 0x00};
+// Two Become One: the game plays the settle move (6) between a battle and a field idle by itself when idle is asked for
+// straight from the other one, and queues the idle after it (L2139). The queue's own set call returns here.
+constexpr std::uintptr_t kQueuedSetReturn = 0x3C69F6;
+constexpr int kMotionSettle = 6;
 constexpr std::uintptr_t kMotionChainSet = 0x3C88C0;   // (motCtrl, motion, blend frames, start frame) -> u8 (F564)
 constexpr std::uint8_t kMotionChainSetBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10};
 // (motCtrl, motion) -> entry index in the actor's motion set(s) (motion * 4 + variant), -1 if it has none.
@@ -342,6 +347,7 @@ bool ShouldDrive(bool held) {
 // (its pose drives it again), and enemies leave it alone (PuppetPeerHere, aggro.cpp).
 std::uintptr_t g_hiddenCopy = 0;
 bool g_hiddenNoCollide = false;
+bool g_hiddenBodyOff = false;  // its body's collision group was off already
 bool PeerHere() {
     std::uintptr_t exe = ExeBase();
     std::uint8_t world = ReadAt<std::uint8_t>(exe + game::kNow), room = ReadAt<std::uint8_t>(exe + game::kNow + 1);
@@ -358,6 +364,7 @@ void HideAbsentCopy(std::uintptr_t actor, bool drive) {
             fade[1] = 0.0f;
             auto* flags = reinterpret_cast<std::uint8_t*>(actor + game::kActorMotionFlags);
             *flags = static_cast<std::uint8_t>((*flags & ~kNoCollide) | (g_hiddenNoCollide ? kNoCollide : 0));
+            if (!g_hiddenBodyOff) *reinterpret_cast<std::uint32_t*>(actor + game::kActorGroupsOff) &= ~1u;
             Log("puppet: the copy shows again");
         }
         g_hiddenCopy = 0;
@@ -366,6 +373,7 @@ void HideAbsentCopy(std::uintptr_t actor, bool drive) {
     if (!g_hiddenCopy) {
         g_hiddenCopy = actor;
         g_hiddenNoCollide = (ReadAt<std::uint8_t>(actor + game::kActorMotionFlags) & kNoCollide) != 0;
+        g_hiddenBodyOff = (ReadAt<std::uint32_t>(actor + game::kActorGroupsOff) & 1) != 0;
         if (held) Log("puppet: the copy is hidden while Xemnas holds that Sora");
         else Log("puppet: the other player is in 0x%02X/0x%02X, not our room: the copy is hidden", g_pose.world, g_pose.room);
     }
@@ -373,6 +381,10 @@ void HideAbsentCopy(std::uintptr_t actor, bool drive) {
     fade[0] = 0.0f;
     fade[1] = 0.0f;
     *reinterpret_cast<std::uint8_t*>(actor + game::kActorMotionFlags) |= kNoCollide;
+    // That bit only lets the copy through others; they still ran into it (a two-PC game 2026-12-29: the friend went
+    // through a door, its hidden copy stayed in the doorway and we couldn't follow). The body's collision group off, as
+    // the scripts' disable_collision does, lets others through it (measured: pushed 70 units away with it on, 0 off).
+    *reinterpret_cast<std::uint32_t*>(actor + game::kActorGroupsOff) |= 1u;
 }
 
 void Release() {
@@ -557,6 +569,21 @@ void DriveMotion(std::uintptr_t actor) {
     }
     // TODO 1.309: the peer's game swapped the variant at the same id (its stance ended mid-run, F963): set again.
     const int variant = motion == g_pose.motion ? g_pose.motionVariant : 0xFF;
+    // Two Become One: standing, walking or running (0 to 2) as we last set it, yet the copy has been in another motion for
+    // a second: something came between (our game paused in a menu while theirs went on). Set again, whatever it was.
+    static int strayFrames = 0;
+    std::int32_t playing = -1;
+    if (static_cast<int>(motion) == g_lastMotion && motion <= 2 && g_copyDown < 0 &&
+        ReadAny(actor + game::kActorMotion, &playing) && playing != static_cast<int>(motion)) {
+        if (++strayFrames >= 60) {
+            static int logs = 0;
+            if (logs++ < 40) Log("puppet: the copy has been in motion %d for a second, not %u: set again", playing, motion);
+            strayFrames = 0;
+            g_lastMotion = -1;
+        }
+    } else {
+        strayFrames = 0;
+    }
     if (static_cast<int>(motion) == g_lastMotion && !(again && restart) && (variant == 0xFF || variant == g_lastVariant)) {
         float clock = 0.0f;
         if (IsGetUp(g_copyDown) && !g_getUpCaught && ReadAny(actor + game::kActorMotionClock, &clock) &&
@@ -633,8 +660,8 @@ void ApplyTransform(std::uintptr_t actor, const PeerPose& pose) {
     std::memset(reinterpret_cast<void*>(actor + game::kActorVelocity), 0, 3 * sizeof(float));
     std::memset(reinterpret_cast<void*>(actor + game::kActorCarried), 0, 3 * sizeof(float));
     std::memset(reinterpret_cast<void*>(actor + game::kActorAccel), 0, 0x18);
-    if (g_keepCollision) return;
     auto* flags = reinterpret_cast<std::uint8_t*>(actor + game::kActorMotionFlags);
+    if (g_keepCollision) return;
     if (!g_collisionSaved) {
         g_savedNoCollide = (*flags & kNoCollide) != 0;
         g_collisionSaved = true;
@@ -954,11 +981,15 @@ std::uint8_t g_ourBlend = 0;
 // other actor or motion, nor a set without variants (an entry outside motion x 4 .. + 3).
 int __fastcall HookFindMotion(std::uintptr_t ctrl, int motion) {
     int entry = g_realFindMotion(ctrl, motion);
-    if (ctrl != g_forceCtrl || motion != g_forceMotion || g_forceVariant > 3 || entry < motion * 4 ||
-        entry >= motion * 4 + 4)
+    // The settle move on the way to the idle we asked for: the one that goes with that idle's side (0 / 1 battle, 2 / 3
+    // field), not the copy's own stance's, which is still the side it leaves.
+    const bool settle = ctrl == g_forceCtrl && motion == kMotionSettle && g_forceMotion == static_cast<int>(kMotionIdle) &&
+                        g_forceVariant <= 3 && entry >= motion * 4 && entry < motion * 4 + 4;
+    if (!settle && (ctrl != g_forceCtrl || motion != g_forceMotion || g_forceVariant > 3 || entry < motion * 4 ||
+        entry >= motion * 4 + 4))
         return entry;
     const int want = motion * 4 + g_forceVariant;
-    if (want == entry) return entry;
+    if (!settle && want == entry) return entry;
     static int ok = -1;  // build check, once
     if (ok < 0)
         ok = std::memcmp(reinterpret_cast<const void*>(ExeBase() + kMotionEntryData), kMotionEntryDataBytes,
@@ -971,7 +1002,12 @@ int __fastcall HookFindMotion(std::uintptr_t ctrl, int motion) {
     ReadAny(ctrl + 8, &secondary);
     std::uint8_t flags = 0;  // a set without variants answers the raw id (idle 0 looks like entry 0): no force
     if (!primary || !ReadAny(primary + 0xC, &flags) || !(flags & 1)) return entry;  // exe+0x40D7D0's test
-    return (secondary && has(secondary, want)) || has(primary, want) ? want : entry;
+    auto there = [&](int e) { return (secondary && has(secondary, e)) || has(primary, e); };
+    if (settle) {
+        const int side = motion * 4 + (g_forceVariant & 2);
+        return entry / 2 == side / 2 ? entry : there(side) ? side : there(side + 1) ? side + 1 : entry;
+    }
+    return there(want) ? want : entry;
 }
 
 std::uint8_t __fastcall HookMotionChainSet(void* motCtrl, int motion, float blendFrames, float start) {
@@ -979,11 +1015,20 @@ std::uint8_t __fastcall HookMotionChainSet(void* motCtrl, int motion, float blen
     // for the puppet only our own SetMotion call may go through.
     // Also the cast motion of the other player's spell, cast on the copy (motion_mirror.cpp): the spell's script
     // checks it right away and stops if the copy isn't in it (bench 2026-10-12 22:07).
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     auto actor = reinterpret_cast<std::uintptr_t>(motCtrl) - game::kActorMotCtrl;
     const char* blockedBy = nullptr;
     if (!g_settingMotion && !MotionMirrorCasting(actor) && !(g_heldSince && actor == g_clone)) {
-        if ((g_active && actor == g_actor) || (!g_active && actor == g_holdActor))
-            blockedBy = "the puppet";
+        if ((g_active && actor == g_actor) || (!g_active && actor == g_holdActor)) {
+            // The idle queued after the settle move goes through: blocked, the copy froze at that move's end, Keyblade
+            // out, until the peer next moved (a two-PC game 2026-12-29: the peer put it away while our game was in the
+            // save menu, so its own move 6 never came here).
+            const bool queued = motion == static_cast<int>(kMotionIdle) && caller == ExeBase() + kQueuedSetReturn &&
+                                ReadAt<std::int32_t>(actor + 0x180) == kMotionSettle;
+            if (!queued) blockedBy = "the puppet";
+            static int queuedLogs = 0;
+            if (queued && queuedLogs++ < 40) Log("puppet: the copy's settle move ended: its queued idle goes on");
+        }
         else if (WorldSyncBlocksMotion(actor, motion))
             blockedBy = "world sync";
         else if (DownedBlocksMotion(actor))
@@ -1490,11 +1535,13 @@ int __fastcall HookApplyStatDelta(void* actor, int delta, int stat, int react) {
         // Friend side with the host's world live: our enemies are mirrors of the host's, and the
         // host's own game already applies their hits to the host (bench 2026-10-06 18:27: forwarding
         // these too hit the host twice for every attack).
-        bool forward = g_active && !WorldSyncHostPresent();
+        const bool inMenu = PauseSyncPeerInMenu();  // they can't dodge from their own Start menu: the hit counts for nothing
+        bool forward = g_active && !WorldSyncHostPresent() && !inMenu;
         if (forward && !g_inCopyHit) AvatarLinkSendHit(-delta, react, 0, nullptr);
         Log("HP change on the Sora copy blocked: %+d (our HP stays %d)%s", delta, hp,
             g_inCopyHit ? ", its raw hit already sent"
             : forward   ? ", forwarded to its owner"
+            : inMenu    ? ", not forwarded (they're in their menu)"
             : g_active  ? ", not forwarded (the host's game owns its hits)"
                         : ", no peer to forward to");
         return hp;  // as if the change applied with no effect
@@ -1519,7 +1566,7 @@ int __fastcall HookApplyStatDelta(void* actor, int delta, int stat, int react) {
     if (stat == 0 && delta < 0 && MickeyStandIn(a)) {  // our Mickey only stands in for the other player's
         // Host: our enemies hit him for the friend's Mickey, so the hit goes to the friend like one on the copy (TODO
         // 1.116, F321). Friend: the host's game owns the hits, as for the copy.
-        if (g_forwardHits && g_active && a == MickeyOurStandIn() && !WorldSyncHostPresent() && !g_inCopyHit) {
+        if (g_forwardHits && g_active && a == MickeyOurStandIn() && !WorldSyncHostPresent() && !g_inCopyHit && !PauseSyncPeerInMenu()) {
             AvatarLinkSendHit(-delta, react, static_cast<int>(kHitInfoOnMickey), nullptr);
             static int logged = 0;
             if (logged++ < 40) Log("HP change on our stand-in Mickey blocked: %+d, forwarded to the friend's Mickey", delta);
@@ -2035,7 +2082,7 @@ void __fastcall HookApplyHit(void* victim, void* hit) {
             send = false;
         }
     }
-    if (send) AvatarLinkSendHit(raw, 0, static_cast<int>(info), &shape);
+    if (send && !PauseSyncPeerInMenu()) AvatarLinkSendHit(raw, 0, static_cast<int>(info), &shape);
     // The friend's game: our Sora's hit that would take a host-run enemy to its minimum HP (TODO 1.97b; two-PC run
     // 2026-10-24, VERIFIED_OFFSETS F322: no friend hit counted on Shan-Yu at 1 HP). The game's rule (exe+0x3D3BA0) cuts
     // such a hit to leave the enemy at min + 1 unless the attack can finish (attack +0x12 bit 5) or the enemy's bits

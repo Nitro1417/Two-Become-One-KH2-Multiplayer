@@ -36,6 +36,7 @@
 #include "avatar_link.hpp"
 #include "crowd_sync.hpp"
 #include "common.hpp"
+#include "pause_sync.hpp"
 #include "downed.hpp"
 #include "game.hpp"
 #include "grab_sync.hpp"
@@ -355,7 +356,7 @@ void MaybeRetarget(std::uint32_t* slot, int mode, std::uintptr_t enemy) {
     std::uintptr_t copy = PuppetCloneActor();
     if (target != sora && (!copy || target != copy)) return;
     bool soraUp = !(g_downedAggro && DownedIsDown());
-    bool copyUp = copy && PuppetPeerHere() && !(g_downedAggro && PeerDowned());  // a copy whose player is elsewhere isn't fought
+    bool copyUp = copy && PuppetPeerHere() && !(g_downedAggro && PeerDowned()) && !PauseSyncPeerInMenu();  // a copy whose player is elsewhere isn't fought
     std::uintptr_t want = target;
     if (SharedMoveWindsUp(enemy)) {
         want = sora;  // Final Xemnas's grab takes our Sora (shared_move.cpp)
@@ -516,7 +517,7 @@ bool BossOnCopy(std::uintptr_t boss, std::uintptr_t sora, std::uintptr_t copy, c
     std::uint64_t now = GetTickCount64();
     BossPick* oldest;
     BossPick* p = FindPick(boss, &oldest);
-    bool soraUp = !(g_downedAggro && DownedIsDown()), copyUp = !(g_downedAggro && PeerDowned());
+    bool soraUp = !(g_downedAggro && DownedIsDown()), copyUp = !(g_downedAggro && PeerDowned()) && !PauseSyncPeerInMenu();
     // A kBothGrabs boss leads with our Sora until its first grab of it is let go; before the holds below, so no press
     // of the friend's or grab can flip it (TODO 1.338 step 2; MaybeRetarget keeps its target on our Sora too).
     if (soraUp && GrabSyncHostLeads(boss)) {

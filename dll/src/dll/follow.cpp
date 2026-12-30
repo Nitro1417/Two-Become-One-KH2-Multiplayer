@@ -756,6 +756,12 @@ void FollowDebugWarp(std::uint8_t world, std::uint8_t room, std::uint8_t door, s
         room, door, map, btl, evt, g_follow ? " (friend side: following the host takes us back to its room)" : "");
 }
 
+bool FollowWaitsForScene() {
+    return g_refused.valid && !g_refused.free && !g_refused.shortWait && ReadExe<std::uint8_t>(game::kInField) != 0 &&
+           ReadExe<std::uint8_t>(game::kNow) == g_refused.fromWorld &&
+           ReadExe<std::uint8_t>(game::kNow + 1) == g_refused.fromRoom && (ReadExe<std::uint32_t>(kFrozenGroups) & 2) != 0;
+}
+
 bool FollowOwesReload() { return g_owed; }
 
 bool FollowRoomChangeStarting() { return MoveOnItsWay(); }

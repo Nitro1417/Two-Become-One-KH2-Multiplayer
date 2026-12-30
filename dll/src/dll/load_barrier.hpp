@@ -9,5 +9,7 @@ void LoadBarrierOnPacket(const char* buf, int n);  // "KH2L" packets from the ot
 // The load both games share for the room we're loading or in: the host's load number with the world and room
 // (the friend's is the host's load it follows), 0 if this load isn't one the host announced (spawn_sync.cpp's picks).
 unsigned LoadBarrierLoadKey();
+// Our load is done and held for the other game; *scene: its player is still in a cutscene (wait_screen.cpp).
+bool LoadBarrierHolds(bool* scene);
 
 }  // namespace kh2coop

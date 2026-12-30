@@ -262,14 +262,13 @@ void LogLastOwnFault() {
         g_lastOwn.stackLeft, callers);
 }
 
-LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
+// The logging part, apart from OnException so that its buffers aren't on the stack when nothing is logged.
+__declspec(noinline) LONG LogException(EXCEPTION_POINTERS* info, int depth) {
     DWORD code = info->ExceptionRecord->ExceptionCode;
     const CONTEXT* c = info->ContextRecord;
-    if (SafeReadOwns(c->Rip)) return EXCEPTION_CONTINUE_SEARCH;  // the safe read's handler, just ahead or behind, lands it
     char where[MAX_PATH + 32];
     // Measurement b (CRASH_RISK_REVIEW section 4): every code, not only the five below, for an exception in our DLL
     // or in clr.dll, and for one raised inside the dispatch of such an earlier one on this thread.
-    int depth = NestedDepth(info);
     bool own = InSelf(c->Rip), clr = InClr(c->Rip);
     if (own || clr || depth) {
         Describe(c->Rip, where, sizeof(where));
@@ -357,6 +356,26 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
+    const std::uintptr_t rip = info->ContextRecord->Rip;
+    if (SafeReadOwns(rip)) return EXCEPTION_CONTINUE_SEARCH;  // the safe read's handler, just ahead or behind, lands it
+    const int depth = NestedDepth(info);
+    // A handler (the .NET runtime's) faulting again and again inside the last one's dispatch: the first few are logged,
+    // the rest only counted. Logging each ran this thread out of stack in our DLL, and Windows blamed that instead of
+    // the first crash (2026-12-29).
+    constexpr int kNestedLogged = 3;
+    if (depth > kNestedLogged) {
+        Outstanding& o = t_outstanding;
+        o.record = info->ExceptionRecord;
+        o.code = info->ExceptionRecord->ExceptionCode;
+        o.address = info->ExceptionRecord->ExceptionAddress;
+        o.at = GetTickCount64();
+        o.depth = depth;
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    return LogException(info, depth);
+}
+
 void* g_handler = nullptr;
 
 // abort() (TODO 1.119; the host's game quit that way in Final Xemnas 2026-10-24, Windows: c0000409 kind 7 in
@@ -385,6 +404,9 @@ void LogCallChain(const char* what) {
                                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                                reinterpret_cast<LPCSTR>(v), &module))
             continue;
+        // A module's own address (its header, often on the stack) is no return address, and nothing is mapped before
+        // it: reading there faulted inside the handler, and the .NET runtime's handler died on that (2026-12-29).
+        if (v - reinterpret_cast<std::uintptr_t>(module) < 0x1000) continue;
         // A return address: the byte before it ends a call (E8 rel32, or FF /2 through a register or memory).
         const auto* p = reinterpret_cast<const unsigned char*>(v);
         bool call = false;

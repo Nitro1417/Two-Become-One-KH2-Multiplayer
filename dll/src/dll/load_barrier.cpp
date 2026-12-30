@@ -370,6 +370,11 @@ void FriendOnLoading(const Packet& p) {
 
 }  // namespace
 
+bool LoadBarrierHolds(bool* scene) {
+    *scene = g_host && g_sceneWait;
+    return g_host ? g_active && g_readySince != 0 : g_fHolding && !g_fGo;
+}
+
 unsigned LoadBarrierLoadKey() {
     if (!g_on || (!g_host && !g_fHaveSeq)) return 0;
     Destination now = ReadNow();

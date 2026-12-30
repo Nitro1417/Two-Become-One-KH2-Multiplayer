@@ -74,6 +74,12 @@ local function _arena_hide()
     end
     local abs = _arena_abs
     if not abs then return end
+    -- A real character's motion controller points back at it. Anything else is a false match (an entry id in the HUD's
+    -- memory, 2026-12-29: written every frame, the game crashed drawing it): leave it alone.
+    if ReadLongA(abs + 0x168) ~= abs then
+        _arena_abs = nil
+        return
+    end
     luaHid = true
     WriteIntA(abs + 0x124, ReadIntA(abs + 0x124) | 0x180)
     WriteFloatA(abs + 0xA08, 0)

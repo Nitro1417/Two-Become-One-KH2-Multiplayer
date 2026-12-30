@@ -67,6 +67,8 @@
 #include "downed.hpp"
 #include "fx_pool.hpp"
 #include "pause_sync.hpp"
+#include "wait_screen.hpp"
+#include "sound_guard.hpp"
 #include "watch.hpp"
 #include "party_hud.hpp"
 #include "cutscene_twin.hpp"
@@ -507,7 +509,8 @@ DWORD WINAPI HookXInputGetState(DWORD index, XINPUT_STATE* state) {
 BOOL CALLBACK FindGameWindow(HWND hwnd, LPARAM) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER)) return TRUE;
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) ||
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
     g_gameWindow = hwnd;
     return FALSE;
 }
@@ -1006,6 +1009,7 @@ extern "C" __declspec(dllexport) void OnInit(const wchar_t* modFolder) {
     CoopSaveInit();
     TitleMenuInit();  // after CoopSaveInit: LOAD (CO-OP) opens the co-op save file
     DiagHudInit();
+    WaitScreenInit();
     AutoLimitInit();
     CrowdSyncInit();
 }
@@ -1055,6 +1059,8 @@ extern "C" __declspec(dllexport) void OnFrame() {
     CoopMenusFrame();  // also while co-op is off: it takes the shop entry away then
     AchievementsFrame();
     DiagHudFrame();
+    WaitScreenFrame();
+    SoundGuardFrame();
     SafeReadFrame();  // after PuppetFrame's KeepCrashLoggerFirst: the rescue stays in front of the logger
     if (g_inputDebug) {
         LogPads();

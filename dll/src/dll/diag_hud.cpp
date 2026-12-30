@@ -177,7 +177,8 @@ bool g_f3Down = false;
 BOOL CALLBACK FindGame(HWND hwnd, LPARAM) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != GetCurrentProcessId() || hwnd == g_panel || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER))
+    if (pid != GetCurrentProcessId() || hwnd == g_panel || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) ||
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
         return TRUE;
     g_game = hwnd;
     return FALSE;

@@ -151,6 +151,19 @@ struct {
     std::int32_t motion;
 } g_peerRide {};
 
+// The copy's own board (Two Become One). Each game shows the other player's skateboard ride with its own board on the
+// copy (motion_mirror.cpp, GrabSyncShowRide); the mail delivery job puts both players on the room's one board, so with
+// our Sora on it the copy rode on nothing (a two-PC game 2026-12-29). Then a twin of our board is made as a cutscene
+// actor (its files are loaded: ours is listed): no script, so nobody can hop on it. Hidden between rides (no removal
+// route is known), forgotten with the room.
+struct Board {
+    std::uintptr_t at, ours, rider;  // the twin, our own board, the copy
+    std::uint32_t obj, ask, failed;  // its object; the one to make in the next spawn step; the one that can't be made here
+    std::int32_t motion;             // the rider's
+    bool wanted;
+    live::Held held;
+} g_board {};
+
 std::uint32_t ObjId(std::uintptr_t a) {
     __try {
         std::uintptr_t row = ReadAt<std::uintptr_t>(a + game::kObjRow);
@@ -241,6 +254,54 @@ void Forget() {
     g_peerRide.valid = false;
     g_copyRideObj = g_copyRideFailed = g_copyRideLogs = 0;
     g_copyRideShown = false;
+    g_board = {};
+}
+
+bool BoardListed() {
+    return g_board.at && InList(g_board.at) && ObjId(g_board.at) == g_board.obj && live::Kept(g_board.held, g_board.at);
+}
+
+std::uintptr_t BoardParent() {
+    std::uint32_t handle = 0;
+    return ReadAny(g_board.at + game::kActorParent, &handle) && handle ? DecodeHandle(handle) : 0;
+}
+
+void BoardPut() {
+    if (BoardParent() != g_board.rider) {
+        GrabSyncAttach(g_board.at, g_board.rider, 16386, 0);  // as the board's own script attaches it to its rider
+        SetShown(g_board.at, true);
+    }
+    // Its part of the rider's motion (N - 0x65), from our own board's file. Off by default: one of a cutscene bike's
+    // motions faulted (see g_partFx), so it stays off until a bench has shown the board's don't.
+    static const bool move = EnvInt("KH2COOP_BOARD_MOTION", 0) == 1;
+    static bool fxTried = true, fx = false;
+    static std::uint32_t logs = 0;
+    if (move && g_board.motion >= 0x65 && InList(g_board.ours))
+        PlayFrom(g_board.at, g_board.ours, g_board.motion - 0x65, 0.0f, fxTried, fx, logs, "board");
+}
+
+void BoardSpawnStep() {
+    const std::uint32_t obj = g_board.ask;
+    if (!obj) return;
+    g_board.ask = 0;
+    if (!g_board.wanted || !InList(g_board.rider) || !InList(g_board.ours) || ObjId(g_board.ours) != obj) return;
+    float at[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    for (int i = 0; i < 3; ++i) ReadAny(g_board.rider + 0x670 + 4 * i, &at[i]);
+    std::uintptr_t made = 0;
+    if (SpawnSyncFactoryOk()) {
+        __try {
+            made = reinterpret_cast<PFN_Factory>(ExeBase() + game::kFactory)(obj | kSceneActor, at, 0.0f);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            made = 0;
+        }
+    }
+    if (!made) g_board.failed = obj;
+    g_board.at = made;
+    g_board.obj = made ? obj : 0;
+    g_board.held = made ? live::TakeActor(made) : live::Held{};
+    Log("stand-in: our own board (object %#x) carries our Sora: one for the other player %s", obj,
+        made ? "made" : "NOT made: they ride without it");
+    if (BoardListed()) BoardPut();
 }
 
 // Our stand-in's Keyblade, still the one we made: listed with its object, and its stamp not refused (live::Unmoved:
@@ -637,7 +698,32 @@ void StandInFrame(std::uintptr_t copy, const PeerPose* pose, bool roomGone) {
     }
 }
 
+bool StandInIsBoard(std::uintptr_t actor) { return actor && actor == g_board.at; }
+
+bool StandInBoardOn(std::uintptr_t rider) { return g_board.wanted && g_board.rider == rider && BoardListed(); }
+
+void StandInBoard(std::uintptr_t ours, std::uintptr_t rider, std::int32_t motion) {
+    if (g_on <= 0) return;
+    const std::uint32_t obj = ObjId(ours);
+    g_board.ours = ours;
+    g_board.rider = rider;
+    g_board.motion = motion;
+    g_board.wanted = true;
+    if (BoardListed() && g_board.obj == obj) BoardPut();
+    else if (obj && obj != g_board.failed) g_board.ask = obj;
+}
+
+void StandInBoardOff() {
+    if (!g_board.wanted) return;
+    g_board.wanted = false;
+    g_board.ask = 0;
+    if (!BoardListed()) return;
+    if (BoardParent()) GrabSyncDetach(g_board.at);
+    SetShown(g_board.at, false);
+}
+
 void StandInSpawnStep() {
+    BoardSpawnStep();
     if (!g_ask) return;
     std::uint32_t obj = g_ask;
     g_ask = 0;
@@ -815,6 +901,10 @@ const float* PlaceOf() {
 
 void StandInAfterUpdate(std::uintptr_t actor) {
     if (g_rideCopy && g_copyRide && actor && actor == g_copyRide) PlaceCopyRide();  // over its own rebuild
+    if (StandInIsBoard(actor)) {  // attached to the copy, or hidden: never solid
+        *reinterpret_cast<std::uint8_t*>(actor + game::kActorMotionFlags) |= kNoCollide;
+        return;
+    }
     // The stand-in's bike: placed where its rider is and facing its way, after its own update, as the rider is. The
     // game's attach (bone 16386, a real rider's) does not hold for a rider we place: through the crash motion the
     // bike stayed at the wall, up to 1,200 units from the thrown rider, and through Charge up to 500 away, while a
@@ -914,7 +1004,7 @@ void StandInPartEffect(int id) {
 
 bool StandInBlocksMotion(std::uintptr_t actor) {
     if (!actor || g_shipSetting) return false;  // our own set goes through
-    return (actor == g_body && g_shipPlace) || actor == g_copyRide;  // the game's per-frame idle would undo it (F768)
+    return (actor == g_body && g_shipPlace) || actor == g_copyRide || actor == g_board.at;  // the game's per-frame idle would undo it (F768)
 }
 
 }  // namespace kh2coop

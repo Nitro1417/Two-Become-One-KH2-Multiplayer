@@ -32,6 +32,8 @@ bool FollowReloadRoom(const char** why);
 // The host started our room over and our game hasn't loaded it again yet: its fight or song is the old try, and
 // nothing it ends counts (TODO 1.214, 5.28).
 bool FollowOwesReload();
+// Our scene is over and black: its room change waits for the other player's scene to end too (wait_screen.cpp).
+bool FollowWaitsForScene();
 // A room change was asked for (by us or, where RequestTransition is hooked, by the game) and its load hasn't
 // started yet. A second request, or the soft reset, now would crash the game.
 bool FollowRoomChangeStarting();

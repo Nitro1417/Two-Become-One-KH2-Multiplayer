@@ -29,6 +29,12 @@ void StandInSharePlayer(std::uintptr_t asker, std::uint64_t* answer);
 int StandInOurBikeEffect(std::uintptr_t mgr, int entry);
 // The other player's bike made this effect of its file: the same one on their stand-in's bike (motion mirror).
 void StandInPartEffect(int entry);
+// The other player rides a board while ours carries our own Sora: the copy gets a board of its own, shown only
+// (GrabSyncShowRide). motion: the rider's. Off: the ride ended. IsBoard: never a real ride (motion_mirror.cpp).
+void StandInBoard(std::uintptr_t ours, std::uintptr_t rider, std::int32_t motion);
+bool StandInBoardOn(std::uintptr_t rider);
+void StandInBoardOff();
+bool StandInIsBoard(std::uintptr_t actor);
 // From grab_sync.cpp: a boss's trap_player_capture_form (1/242) is running on our own player (the die / a card).
 void StandInOurCapture();
 // For our pose packet: our player is captured right now (from that call until its body is back to the one before).
