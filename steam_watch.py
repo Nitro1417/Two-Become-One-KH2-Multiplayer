@@ -75,7 +75,8 @@ def main():
     ap.add_argument("--pid", type=int)
     args = ap.parse_args()
     stop_file = os.path.join(HERE, f"stop_{args.pid}.flag" if args.pid else "stop.flag")
-    say("warn", "Starting: the game connects through Steam")
+    say("warn", "Starting: the game connects through Steam" if args.pid or game_pids() else
+        "Starting through Steam. If its menu opens, pick KINGDOM HEARTS II FINAL MIX")
     began, seen, checked = time.time(), False, 0.0
     log, game, rest = None, None, ""
     while not os.path.exists(stop_file):

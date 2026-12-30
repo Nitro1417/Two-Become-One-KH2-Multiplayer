@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
@@ -68,6 +68,17 @@ def steam_running():
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH"], capture_output=True, text=True,
                          creationflags=NO_WINDOW).stdout
     return "steam.exe" in out.lower()
+
+
+def steam_signed_in():
+    """Steam notes the signed-in account here (0: its sign-in window is up, or it is still starting). Without one the
+    Steam version of the game closes a few seconds after it starts, with no message. Can't tell: yes."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
+            return winreg.QueryValueEx(key, "ActiveUser")[0] != 0
+    except (ImportError, OSError):
+        return True
 
 
 def newer(tag, local):
@@ -280,6 +291,66 @@ def allow_direct_start(game_dir):
     if os.path.exists(os.path.join(game_dir, "steam_api64.dll")) and not os.path.exists(path):
         with open(path, "w", encoding="ascii") as f:
             f.write(STEAM_APP_ID)
+
+
+def start_through_steam(game_dir):
+    """Steam starts the game, like Play in its library. It would open the collection's own menu; Panacea's quick_launch
+    (used once, then Panacea takes it out of the file) goes straight on to KH2."""
+    path = os.path.join(game_dir, "panacea_settings.txt")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = [l for l in f.read().splitlines() if l.strip() and not l.startswith("quick_launch=")]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines + ["quick_launch=kh2"]) + "\n")
+    os.startfile("steam://rungameid/" + STEAM_APP_ID)
+
+
+def closed_early(proc, logs, wait=20):
+    """Did a game we started ourselves close before its first frame? (Its co-op log then has no "frame 0" line.)"""
+    log, until = os.path.join(logs, f"kh2coop_{proc.pid}.log"), time.time() + wait
+    while time.time() < until:
+        closed = proc.poll() is not None
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                if " frame 0 " in f.read():
+                    return False
+        except OSError:
+            pass
+        if closed:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def early_close_note(code):
+    """What tells one reason for an early close from another, for Copy logs: how the game ended, and whether Steam and
+    this launcher run with the same rights (a program can't always reach one that runs as administrator)."""
+    import ctypes
+    from ctypes import wintypes as wt
+    k, a = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+    k.OpenProcess.restype = wt.HANDLE
+    k.CloseHandle.argtypes = [wt.HANDLE]
+    a.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+    a.GetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+
+    def admin(pid):
+        process, token, up, size = k.OpenProcess(0x1000, False, pid), wt.HANDLE(), wt.DWORD(), wt.DWORD()
+        if not process:
+            return "can't tell"
+        try:
+            if not a.OpenProcessToken(process, 8, ctypes.byref(token)):   # refused: it has more rights than we do
+                return "yes, or another user's"
+            a.GetTokenInformation(token, 20, ctypes.byref(up), 4, ctypes.byref(size))   # 20: TokenElevation
+            k.CloseHandle(token)
+            return "yes" if up.value else "no"
+        finally:
+            k.CloseHandle(process)
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq steam.exe", "/FO", "CSV", "/NH"], capture_output=True,
+                         text=True, creationflags=NO_WINDOW).stdout
+    steam = re.search(r'"steam.exe","(\d+)"', out, re.I)
+    return (f"KH2 closed while starting: exit code 0x{code & 0xffffffff:08X}. As administrator: launcher "
+            f"{admin(os.getpid())}, Steam {admin(int(steam.group(1))) if steam else 'not running'}. "
+            f"Signed in: {'yes' if steam_signed_in() else 'no'}. "
+            f"Compatibility setting: {os.environ.get('__COMPAT_LAYER') or 'none'}")
 
 
 def relaunch(app, script):
@@ -1530,8 +1601,12 @@ class Launcher:
                 return fail(f"Build failed ({why}): open the Mods Manager, press Build, then Start")
         code = self._code_var.get().strip() if RELAY_URL else ""
         steam = self.steam_mode()
-        if steam and not game_running() and not steam_running():
-            return fail("Open Steam and sign in first, then press Play")
+        # (a lobby code too: the Steam version of the game itself needs Steam)
+        if (steam or dll_mode.steam_version(game_dir)) and not game_running():
+            if not steam_running():
+                return fail("Open Steam and sign in first, then press Play")
+            if not steam_signed_in():
+                return fail("Steam is open but not signed in: sign in, then press Play")
         self._dll_logs = os.path.join(openkh, "mod", "kh2", "dll")
         try:
             changed = dll_mode.write_game_ini(game_dir, self.role.get(), code, steam=steam)
@@ -1541,17 +1616,56 @@ class Launcher:
         except OSError as e:
             return fail(f"Couldn't write kh2coop.ini: {e}")
         def go():
-            if not game_running():
+            steam_copy = dll_mode.steam_version(game_dir)
+            if game_running():
+                if not game_running(getattr(self, "_game_pid", None)):
+                    self._game_pid = None   # (not the one we started before: started from Steam, say)
+            elif steam_copy and self.settings.get("start_through_steam"):
+                return self._dll_steam_start(game_dir)
+            else:
                 try:
                     allow_direct_start(game_dir)
-                    self._game_pid = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir).pid
+                    game = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
+                    self._game_pid = game.pid
                     self.write("Starting KH2 (DLL mode)")
                 except OSError as e:
                     return fail(f"Couldn't start the game: {e}")
+                if steam_copy:
+                    def check():
+                        if closed_early(game, self._dll_logs):
+                            try:
+                                note = early_close_note(game.returncode)
+                            except (OSError, AttributeError) as e:
+                                note = f"KH2 closed while starting ({game.returncode}; {e})"
+                            self.root.after(0, lambda: (self.write(note), self._dll_steam_start(
+                                game_dir, "It closed while starting: ")))
+                    threading.Thread(target=check, daemon=True).start()
             self.launch_main()
             if not steam:   # (steam_watch.py says what to do next)
                 self.set_status("DLL mode: on the title screen pick LOAD (CO-OP), or NEW GAME > Co-op", S_WARN)
         self.root.after(0, go)
+
+    def _dll_steam_start(self, game_dir, why="", tries=20):
+        """Some PCs' Steam only accepts the game when Steam itself starts it (a friend's, 2026-12-29: ours closed at
+        once, Steam's Play worked). Remembered, so the next PLAY goes this way at once."""
+        if self.proc and tries:   # the closed game's watcher is about to end
+            self.root.after(500, lambda: self._dll_steam_start(game_dir, why, tries - 1))
+            return
+        if self.proc or game_running():
+            return
+        self._game_pid = None   # (Steam's: found by name)
+        try:
+            start_through_steam(game_dir)
+        except OSError as e:
+            self.write(f"DLL mode: {e}")
+            self.start_btn.configure(state="normal")
+            self.set_status("Couldn't start it through Steam: press Play in Steam, then pick KH2", S_ERR)
+            return
+        self.settings["start_through_steam"] = True
+        self.save_settings()
+        self.launch_main()
+        self.write(why + "Starting KH2 through Steam")
+        self.set_status(why + "Starting KH2 through Steam...", S_WARN)
 
     def _dll_off(self, game_dir):
         """Python mode: make sure the DLL can't load next to main.py's patches (both hook the same game code)."""
