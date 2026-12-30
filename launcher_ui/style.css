@@ -64,6 +64,7 @@ svg { width: 18px; height: 18px; fill: currentColor; }
 .nav { flex: 1; display: flex; justify-content: center; gap: 6px; }
 .nav-item { padding: 8px 18px; border-radius: 99px; color: var(--ink-2); font-weight: 600; letter-spacing: .6px;
   text-transform: uppercase; font-size: 12px; transition: .2s; }
+#ver { font-size: 14px; font-weight: 700; padding: 4px 12px; color: #1a1206; background: var(--gold); border-color: var(--gold); white-space: nowrap; }
 .nav-item:hover { color: var(--ink); background: rgba(255, 255, 255, .05); }
 .nav-item.active { color: var(--bg); background: linear-gradient(180deg, var(--gold-hi), var(--gold)); box-shadow: 0 4px 18px rgba(232, 180, 80, .35); }
 .win { display: flex; align-items: center; gap: 2px; min-width: 300px; justify-content: flex-end; }
@@ -216,6 +217,9 @@ svg { width: 18px; height: 18px; fill: currentColor; }
 .news-card .tag { color: var(--gold); font-weight: 700; }
 .news-card h3 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
 .news-card p { font-size: 12px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.news-card h4 { font-size: 11px; font-weight: 700; color: var(--gold); margin: 8px 0 3px; }
+.news-card ul { margin: 0; padding-left: 14px; font-size: 12px; line-height: 1.4; color: var(--ink-2); }
+.news-card li { margin-bottom: 3px; }
 .news-card.skeleton { height: 92px; background: linear-gradient(90deg, rgba(255,255,255,.03), rgba(255,255,255,.07), rgba(255,255,255,.03));
   background-size: 200% 100%; animation: shimmer 1.4s infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }

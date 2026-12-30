@@ -392,7 +392,7 @@ class Api:
             with urllib.request.urlopen(req, timeout=8) as r:
                 data = json.loads(r.read())
             return [{"title": d.get("name") or d.get("tag_name", ""), "tag": d.get("tag_name", ""),
-                     "date": (d.get("published_at") or "")[:10], "body": (d.get("body") or "")[:600],
+                     "date": (d.get("published_at") or "")[:10], "body": (d.get("body") or "")[:8000],
                      "url": d.get("html_url", "")} for d in data]
         except Exception:
             return []

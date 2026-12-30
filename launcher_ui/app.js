@@ -201,6 +201,28 @@ async function poll() {
 
 function esc(t) { const d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
 
+// What changed in a release, from its GitHub text: [{ head, items }]. How to update or install, and the lines above the
+// first list, are the same in every release: left out. No list at all: its first lines that aren't about versions.
+function patchNotes(body) {
+  const plain = (t) => t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*`]/g, "").trim();
+  const out = [];
+  let cur = { head: "", items: [] }, skip = false;
+  const text = [];
+  body.split(/\r?\n/).forEach((line) => {
+    const h = line.match(/^#+\s*(.+)/), item = line.match(/^\s*[-*]\s+(.+)/);
+    if (h) {
+      skip = /^(update|updating|install|new here|good to know)/i.test(plain(h[1]));
+      cur = { head: plain(h[1]), items: [] };
+      if (!skip) out.push(cur);
+    } else if (item && !skip) {
+      if (!out.includes(cur)) out.push(cur);
+      cur.items.push(plain(item[1]));
+    } else if (line.trim() && !skip && !/both players need/i.test(line)) text.push(plain(line));
+  });
+  const lists = out.filter((s) => s.items.length);
+  return lists.length ? lists : text.length ? [{ head: "", items: text.slice(0, 2) }] : [];
+}
+
 async function loadNews() {
   const items = await api.news();
   const box = $("#news");
@@ -212,9 +234,11 @@ async function loadNews() {
   items.forEach((n) => {
     const b = document.createElement("button");
     b.className = "news-card";
-    const body = n.body.replace(/[#*`>_]/g, "").replace(/\r?\n+/g, " ").trim();
+    const notes = patchNotes(n.body);
+    const list = notes.map((s) => (s.head ? `<h4>${esc(s.head)}</h4>` : "") +
+      `<ul>${s.items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`).join("");
     b.innerHTML = `<div class="meta"><span class="tag">${esc(n.tag)}</span><span>${esc(n.date)}</span></div>
-      <h3>${esc(n.title)}</h3><p>${esc(body || "See the release on GitHub.")}</p>`;
+      <h3>${esc(n.title)}</h3>${list || "<p>See the release on GitHub.</p>"}`;
     b.addEventListener("click", () => api.open_url(n.url));
     box.appendChild(b);
   });
