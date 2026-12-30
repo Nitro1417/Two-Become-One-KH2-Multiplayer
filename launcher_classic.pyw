@@ -272,6 +272,12 @@ def game_running(pid=None):
     return f'"{GAME_EXE.lower()}"' in out.lower()
 
 
+def relaunch(app, script):
+    """The last thing a launcher does: opens the updated one if an update asked for it."""
+    if getattr(app, "restart", False):
+        subprocess.Popen([sys.executable, os.path.join(HERE, script)], cwd=HERE, close_fds=True)
+
+
 class Launcher:
     def __init__(self, root):
         self.root = root
@@ -1115,10 +1121,29 @@ class Launcher:
             open(os.path.join(HERE, "version.txt"), "w", encoding="utf-8").write(tag)
             self.root.after(0, lambda: self._update_lbl.configure(text=f"  Rebuilding OpenKH mod files..."))
             note = self._post_install_rebuild()
-            done = f"  \u2713 Updated to {tag} \u2014 {note}" if note else f"  \u2713 Updated to {tag} \u2014 restart the launcher"
-            self.root.after(0, lambda t=done: self._update_lbl.configure(text=t))
+            if note:
+                self.root.after(0, lambda: self._update_lbl.configure(text=f"  \u2713 Updated to {tag} \u2014 {note}"))
+            else:
+                self.root.after(0, lambda: self._restart_when_idle(tag))
         except Exception as e:
             self.root.after(0, lambda: self._update_lbl.configure(text=f"  Update failed: {e}"))
+
+    def _restart_when_idle(self, tag):
+        """After an update: close and open again as the new version, but not in the middle of a game or a lobby."""
+        if (self.proc or self.waiting_since or self.lobby or getattr(self, "_lobby_connecting", False)
+                or getattr(self, "installing", False)):
+            self._update_lbl.configure(text=f"  \u2713 Updated to {tag} \u2014 the launcher restarts once you're done playing")
+            self.root.after(2000, lambda: self._restart_when_idle(tag))
+            return
+        self._update_lbl.configure(text=f"  \u2713 Updated to {tag} \u2014 restarting...")
+
+        def go():
+            if self.proc or self.waiting_since:   # PLAY was pressed in the meantime
+                self._restart_when_idle(tag)
+                return
+            self.restart = True   # (relaunch() below, once the window is gone)
+            self.on_close()
+        self.root.after(1500, go)
 
     def _post_install_rebuild(self):
         """Rebuild both kh2coop OpenKH mod variants then trigger a silent Mods Manager build.
@@ -1904,7 +1929,8 @@ class Launcher:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    Launcher(root)
+    launcher = Launcher(root)
     root.geometry("1280x800")
     root.resizable(False, False)
     root.mainloop()
+    relaunch(launcher, "launcher_classic.pyw")

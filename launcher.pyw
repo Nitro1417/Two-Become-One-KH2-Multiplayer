@@ -465,3 +465,4 @@ if __name__ == "__main__":
         webview.start(gui="edgechromium", icon=os.path.join(HERE, "icon.ico"))
     except Exception:
         _classic()
+    L.relaunch(app, "launcher.pyw")
