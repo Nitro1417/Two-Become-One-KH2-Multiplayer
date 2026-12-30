@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
@@ -112,6 +112,7 @@ def remove_old_files(folder):
                     pass
 
 
+STEAM_APP_ID = "2552430"   # KINGDOM HEARTS HD 1.5+2.5 ReMIX
 GAME_FOLDER = "KINGDOM HEARTS -HD 1.5+2.5 ReMIX-"
 GAME_DOCS = os.path.join("My Games", "KINGDOM HEARTS HD 1.5+2.5 ReMIX")
 # Who you play decides the mods: the Sora player sees the other player as Roxas (kh2coop/v2-roxas); the Roxas player
@@ -270,6 +271,15 @@ def game_running(pid=None):
     except OSError:
         return True  # can't tell: let main.py say so
     return f'"{GAME_EXE.lower()}"' in out.lower()
+
+
+def allow_direct_start(game_dir):
+    """The Steam version closes a few seconds after a start that isn't Steam's own, unless steam_appid.txt is next to
+    the game (seen 2026-12-29). OpenKH's Mods Manager makes it when it starts the game; ours has to as well."""
+    path = os.path.join(game_dir, "steam_appid.txt")
+    if os.path.exists(os.path.join(game_dir, "steam_api64.dll")) and not os.path.exists(path):
+        with open(path, "w", encoding="ascii") as f:
+            f.write(STEAM_APP_ID)
 
 
 def relaunch(app, script):
@@ -1533,6 +1543,7 @@ class Launcher:
         def go():
             if not game_running():
                 try:
+                    allow_direct_start(game_dir)
                     self._game_pid = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir).pid
                     self.write("Starting KH2 (DLL mode)")
                 except OSError as e:
@@ -1620,6 +1631,7 @@ class Launcher:
             self._start_save_page(existing_pid)
         elif not game_running() or local:
             try:
+                allow_direct_start(game_dir)
                 gp = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
                 self._game_pid = gp.pid
             except OSError as e:
