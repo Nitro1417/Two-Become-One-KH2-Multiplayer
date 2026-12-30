@@ -47,6 +47,7 @@
 #include "solo_copy.hpp"
 #include "common.hpp"
 #include "coop_menus.hpp"
+#include "pickup_share.hpp"
 #include "game.hpp"
 #include "liveness.hpp"
 #include "puppet.hpp"
@@ -1057,6 +1058,7 @@ extern "C" __declspec(dllexport) void OnFrame() {
         AvatarLinkIgnore();
     }
     CoopMenusFrame();  // also while co-op is off: it takes the shop entry away then
+    PickupShareFrame();
     AchievementsFrame();
     DiagHudFrame();
     WaitScreenFrame();

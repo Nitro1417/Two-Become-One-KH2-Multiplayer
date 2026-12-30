@@ -15,6 +15,7 @@
 
 #include "common.hpp"
 #include "coop_menus.hpp"
+#include "pickup_share.hpp"
 #include "crown.hpp"
 #include "cutscene_twin.hpp"
 #include "diag_hud.hpp"
@@ -1222,6 +1223,8 @@ void DrainReceive() {
             NoticesOnPacket(buf, n);
         } else if (magic == 0x6D32484B) {  // "KH2m": a gift from the shop, the host's Enemy HP (coop_menus.cpp)
             CoopMenusOnPacket(buf, n);
+        } else if (magic == 0x7532484B) {  // "KH2u": the other player picked up munny or an item (pickup_share.cpp)
+            PickupShareOnPacket(buf, n);
         } else if (magic == 0x7732484B) {  // "KH2w": the other player's story event (free_roam.cpp)
             FreeRoamOnPacket(buf, n);
         } else if (magic == 0x6E32484B) {  // "KH2n": the other player's NEW GAME is ready (new_game_menu.cpp)
@@ -1253,6 +1256,10 @@ void DrainReceive() {
             if (who == 34) {  // drop <n>: our Sora (n > 0) or the copy (n < 0) drops presents, the game's drop (mission_sync.cpp)
                 Log("debug command: drop %d presents", amount);
                 MissionSyncDebugDrop(amount);
+                continue;
+            }
+            if (who == 37) {  // prize <type | count << 8, or 0x10000 | item>: dropped by our Sora (pickup_share.cpp)
+                PickupShareDebugDrop(amount);
                 continue;
             }
             if (who == 14) {  // cast <slot>: our Sora casts the spell in that slot (motion_mirror.cpp)
@@ -1487,6 +1494,7 @@ void AvatarLinkLockRole() {
     FreeRoamInit(host);
     NoticesInit(host);
     CoopMenusInit(host);
+    PickupShareInit(host);
     SpawnStepInit(host);
     CrownInit(host);
     SkipSyncInit(host);
