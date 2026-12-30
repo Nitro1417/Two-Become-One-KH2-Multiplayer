@@ -24,7 +24,7 @@ namespace kh2coop {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x6932484B;  // "KH2i"
-constexpr ULONGLONG kSendMs = 5000, kShowMs = 4500, kNameWaitMs = 6000;
+constexpr ULONGLONG kSendMs = 2000, kShowMs = 4500, kNameWaitMs = 6000;
 constexpr int kNameMax = 20, kQueue = 4, kTextMax = 80;
 
 #pragma pack(push, 1)

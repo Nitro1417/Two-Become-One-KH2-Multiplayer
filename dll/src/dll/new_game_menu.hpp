@@ -8,4 +8,6 @@ namespace kh2coop {
 void NewGameMenuInit();  // from TitleMenuInit, once the title's LOAD (CO-OP) row is on
 // From the message lookup hook (any id without bit 15): the Play Style page's texts while it is built, else nullptr.
 const std::uint8_t* NewGameText(int id);
+void NewGameOnPacket(const char* buf, int n);  // "KH2n": the other player's NEW GAME is ready
+void NewGameFrame();                           // from OnFrame while co-op is on
 }  // namespace kh2coop

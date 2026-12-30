@@ -18,6 +18,7 @@ Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player 
 - **Down instead of dead**: at 0 HP you go down and get up after 30 seconds, or sooner with a Cure or an item. **In boss fights there is no timer**: the other player, Donald or Goofy has to heal you. Both down is a Game Over, or Mickey
 - **Your name in the game**: set a display name in the launcher; it shows when you join, leave or go down
 - **Sora and Roxas**: the host plays Sora, the friend plays Roxas, with HD models and faces
+- **Start a new game together**: both pick NEW GAME > Co-op, and the game starts for both once you've both pressed Yes
 - **Co-op saves**: LOAD (CO-OP) on the title screen; your solo saves are never touched
 - **Launcher**: one-click INSTALL, joining through Steam friends or a lobby code, automatic updates, and **Copy logs** for bug reports
 

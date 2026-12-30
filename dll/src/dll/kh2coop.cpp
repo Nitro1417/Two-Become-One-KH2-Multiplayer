@@ -53,6 +53,7 @@
 #include "aggro.hpp"
 #include "follow.hpp"
 #include "free_roam.hpp"
+#include "new_game_menu.hpp"
 #include "notices.hpp"
 #include "gummi_flight.hpp"
 #include "gummi_menu.hpp"
@@ -1028,6 +1029,7 @@ extern "C" __declspec(dllexport) void OnFrame() {
         CrowdSyncFrame();
         FollowFrame();
         FreeRoamFrame();
+        NewGameFrame();
         NoticesFrame();
         GummiMenuFrame();
         GummiFlightFrame();

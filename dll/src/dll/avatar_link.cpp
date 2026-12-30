@@ -22,6 +22,7 @@
 #include "game.hpp"
 #include "liveness.hpp"
 #include "mickey_sync.hpp"
+#include "new_game_menu.hpp"
 #include "notices.hpp"
 #include "party_hud.hpp"
 #include "follow.hpp"
@@ -1186,6 +1187,8 @@ void DrainReceive() {
             CoopMenusOnPacket(buf, n);
         } else if (magic == 0x7732484B) {  // "KH2w": the other player's story event (free_roam.cpp)
             FreeRoamOnPacket(buf, n);
+        } else if (magic == 0x6E32484B) {  // "KH2n": the other player's NEW GAME is ready (new_game_menu.cpp)
+            NewGameOnPacket(buf, n);
         } else if (magic == 0x4B32484B) {  // "KH2K": the host skipped a cutscene (skip_sync.cpp)
             SkipSyncOnPacket(buf, n);
         } else if (magic == kCmdMagic && g_debug && ntohl(from.sin_addr.s_addr) == 0x7F000001) {

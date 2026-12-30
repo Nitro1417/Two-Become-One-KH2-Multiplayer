@@ -20,19 +20,30 @@
 // (g_open), with its sprite block non-null, and inited only when the game says both are out of the 2D list
 // (re-initing a listed sprite breaks the list). Their sequence points into the window's layout, so they are made
 // again at each window open, and the window's busy check (our hook) waits for them before it frees its layout.
+//
+// Both players start together (Two Become One, 2026-12-29). Picking Co-op turns the link on there and then, and Yes on
+// the summary doesn't start the game: it is held, and the summary counts who is ready ("1/2"), until the other
+// player's game holds one too. "KH2n" packets, several a second: 0 not ready, 1 ready, 2 ready and has seen the other
+// ready (no way back but losing the other), 3 in the game already. A game starts kStartFrames after both are at 2, so neither can start while the other
+// has just left. The friend takes the host's Game Mode. While waiting: Circle = back to the summary, Triangle = start
+// without the other player. The other player in the game already: no wait.
 
 #include "new_game_menu.hpp"
 
 #include <windows.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 
+#include "avatar_link.hpp"
 #include "common.hpp"
 #include "coop_save.hpp"
 #include "game.hpp"
 #include "link_menu.hpp"
+#include "notices.hpp"
+#include "story_sync.hpp"
 
 namespace kh2coop {
 namespace {
@@ -71,6 +82,8 @@ struct State {
 // Page 1's texts in sys.bar (the game asks with bit 15): title, rows 0 and 1, their help lines.
 constexpr int kMsgTitle = 0x4337, kMsgRow0 = 0x4338, kMsgRow1 = 0x4339, kMsgHelp0 = 0x433A, kMsgHelp1 = 0x433B;
 
+constexpr int kMsgBegin = 0x432F;  // the summary's 'Begin with these settings?'
+
 using PFN_Bool = bool(__fastcall*)();
 using PFN_Window = bool(__fastcall*)(void*);
 using PFN_Void = void(__fastcall*)();
@@ -99,6 +112,29 @@ bool g_made = false;           // constructed for this window open
 bool g_wasListed = false;      // one of ours was listed at the last busy check
 
 std::uint8_t g_title[40], g_single[24], g_coop[16], g_helpSingle[96], g_helpCoop[96], g_label[16];
+
+// Starting together.
+constexpr std::uint32_t kMagic = 0x6E32484B;  // "KH2n"
+constexpr std::uintptr_t kYesNo = 0xB1D7E8;   // ptr: the summary's Yes/No list; i16 +0 its cursor, 1 Yes (F1496)
+constexpr std::uintptr_t kPadPressed = game::kPad0 + 8;  // u64: buttons pressed this frame
+constexpr std::uint64_t kCross = 0x4, kCircle = 0x8;
+constexpr std::uintptr_t kSaveMode = 0x9A98B0 + 0x2498;  // u8: the save's Game Mode, 0 Beginner to 3 Critical
+constexpr std::uint16_t kRawTriangle = 0x1000;  // InputRawButtons
+constexpr ULONGLONG kSilentMs = 1500, kAfterMs = 5000;
+constexpr int kStartFrames = 45;  // "2/2" shows this long
+enum : std::uint8_t { kNotReady = 0, kReady = 1, kBothSeen = 2, kPlaying = 3 };
+#pragma pack(push, 1)
+struct ReadyPacket {
+    std::uint32_t magic;
+    std::uint8_t version, state, mode, pad[5];  // mode: the sender's Game Mode, picked or its save's
+};
+#pragma pack(pop)
+std::uint8_t g_mine = kNotReady, g_theirs = kNotReady;
+std::int32_t g_theirMode = 0;
+ULONGLONG g_theirsAt = 0, g_startedAt = 0, g_sentAt = 0;
+int g_startIn = -1;
+std::uint8_t g_valueText[32], g_begin[96];
+bool g_modeTaken = false;  // the host's Game Mode instead of ours
 
 template <typename F>
 F Fn(std::uintptr_t rva) {
@@ -141,9 +177,98 @@ void __fastcall HookInit() {
     Log("new game: the window opens on Play Style (cursor on %s)", PickName(g_pick));
 }
 
+std::uint8_t Theirs() { return GetTickCount64() - g_theirsAt < kSilentMs ? g_theirs : kNotReady; }
+
+void TakeHostMode() {
+    if (AvatarLinkIsHost() || g_theirMode > 3 || Choices()[0] == g_theirMode) return;
+    Log("new game: Game Mode %d taken over from the host (ours was %d)", g_theirMode, Choices()[0]);
+    Choices()[0] = g_theirMode;
+    g_modeTaken = true;
+}
+
+// The summary's Play Style value and its question: who is ready, and what we wait for.
+void WaitTexts() {
+    static int shown = -1;
+    const bool hint = GetTickCount64() / 2500 % 2 != 0;  // one line fits: the wait and its buttons take turns
+    const int key = g_mine == kNotReady ? (Theirs() == kNotReady ? 0 : Theirs() == kPlaying ? 6 : 1) : g_startIn < 0 ? (hint ? 3 : 2) : g_modeTaken ? 5 : 4;
+    static char name[24] = "";
+    if (key == shown && std::strcmp(name, NoticePeerName()) == 0) return;
+    shown = key;
+    std::snprintf(name, sizeof(name), "%s", NoticePeerName());
+    char text[96];
+    switch (key) {
+    case 0: std::snprintf(text, sizeof(text), "Begin with these settings?"); break;
+    case 1: std::snprintf(text, sizeof(text), "%s is ready. Begin?", name); break;
+    case 6: std::snprintf(text, sizeof(text), "%s is in the game. Begin?", name); break;
+    case 2: std::snprintf(text, sizeof(text), "Waiting for %s...", name); break;
+    case 3: std::snprintf(text, sizeof(text), "Circle: Back   Triangle: Start alone"); break;
+    case 4: std::snprintf(text, sizeof(text), "Starting together!"); break;
+    default: std::snprintf(text, sizeof(text), "Starting in the host's Game Mode!"); break;
+    }
+    LinkMenuEncode(text, g_begin, sizeof(g_begin));
+    LinkMenuEncode(key == 0 || key == 6 ? "Co-op" : key >= 4 ? "Co-op  2/2" : "Co-op  1/2", g_valueText, sizeof(g_valueText));
+}
+
+// The step with the buttons pressed this frame replaced by `pressed`.
+bool StepWith(std::uint64_t pressed) {
+    auto pad = reinterpret_cast<volatile std::uint64_t*>(ExeBase() + kPadPressed);
+    const std::uint64_t real = *pad;
+    *pad = pressed;
+    const bool done = g_realStep();
+    *pad = real;
+    return done;
+}
+
+// The summary with Play Style Co-op: Yes is held until both games have one. True: *done is this step's answer.
+bool HoldYes(const State* s, bool* done) {
+    static bool triangleWas = false;
+    const bool triangleNow = (InputRawButtons() & kRawTriangle) != 0, triangle = triangleNow && !triangleWas;
+    triangleWas = triangleNow;
+    if (g_phase != Phase::kSettings || g_pick != 1 || s->page != 2 || s->step != 1) return false;
+    const auto pressed = ReadExe<std::uint64_t>(kPadPressed);
+    const std::uint8_t theirs = Theirs();
+    if (g_mine == kNotReady) {
+        WaitTexts();
+        const auto list = ReadExe<const std::int16_t*>(kYesNo);
+        if (!(pressed & kCross) || !list || *list != 1) return false;
+        g_mine = kReady;
+        if (theirs != kPlaying) Log("new game: ready; waiting for the other player (Circle: back, Triangle: start alone)");
+    } else if (g_startIn < 0 && g_mine != kBothSeen && (pressed & kCircle)) {
+        g_mine = kNotReady;
+        Log("new game: not ready any more (Circle)");
+    }
+    if (g_mine != kNotReady && g_startIn < 0) {
+        if (theirs == kPlaying || (triangle && g_mine != kBothSeen)) {
+            if (theirs == kPlaying) TakeHostMode();
+            Log("new game: starting without waiting (%s)", theirs == kPlaying ? "the other player is in the game" : "Triangle");
+            g_startedAt = GetTickCount64();
+            *done = StepWith(kCross);
+            return true;
+        }
+        g_mine = theirs != kNotReady ? kBothSeen : kReady;
+        if (g_mine == kBothSeen && theirs == kBothSeen) {
+            g_startIn = kStartFrames;
+            TakeHostMode();
+            Log("new game: both players are ready");
+        }
+    }
+    WaitTexts();
+    if (g_startIn > 0) --g_startIn;
+    if (g_startIn == 0) {
+        g_startIn = -1;
+        g_startedAt = GetTickCount64();
+        Log("new game: both start now");
+        *done = StepWith(kCross);
+        return true;
+    }
+    *done = StepWith(0);
+    return true;
+}
+
 bool __fastcall HookStep() {
     State* s = St();
     if (g_phase == Phase::kOff || !s) return g_realStep();
+    if (bool done = false; HoldYes(s, &done)) return done;
     const std::int32_t page = s->page, step = s->step;
     const bool done = g_realStep();
     const bool closing = step != 2 && s->step == 2;  // a page started closing in this call
@@ -157,6 +282,7 @@ bool __fastcall HookStep() {
             }
             LeavePlayStyle(choices);
             s->next = 0;
+            RequestCoop(g_pick == 1, g_pick == 1 ? "Play Style Co-op: the link goes on, both start together" : "Play Style Single Player");
             Log("new game: Play Style %s picked: on to Game Mode", PickName(g_pick));
         } else if (s->next == 0) {  // Back
             LeavePlayStyle(choices);
@@ -212,7 +338,7 @@ void __fastcall HookSummary() {
     const std::int32_t y = Fn<PFN_SeqInt>(game::kSpriteSeqY)(label + 0x20);
     init(value, priority, 0, 0, layout, kValueGroup, -1, -1, 0, 0);
     Fn<PFN_Sprite>(game::kSpriteShow)(value);
-    *reinterpret_cast<const std::uint8_t**>(value + 0x1F8) = g_pick == 1 ? g_coop : g_single;
+    *reinterpret_cast<const std::uint8_t**>(value + 0x1F8) = g_pick == 1 ? g_valueText : g_single;
     Fn<PFN_Attach>(game::kSpriteAttach)(value, label);
     setPos(value, x, y);
     // The game's lines sit at -step (Game Mode) and 0 (Vibration); ours goes above them.
@@ -247,14 +373,25 @@ bool __fastcall HookWindow(void* task) {
     g_phase = Phase::kOff;
     g_made = false;
     g_wasListed = false;
+    g_mine = kNotReady;
+    g_startIn = -1;
+    g_modeTaken = false;
+    g_startedAt = 0;
     const bool yes = g_realWindow(task);
     if (g_used) {
         if (yes && g_pick == 1) {
-            if (CoopSaveSelect(true)) RequestCoop(true, "NEW GAME with Play Style Co-op");
-            else Log("new game: Yes with Co-op, but the co-op save file can't be used now: the Steam save, co-op off");
+            if (CoopSaveSelect(true)) {
+                RequestCoop(true, "NEW GAME with Play Style Co-op");
+                StorySyncOnLeave();  // another save from here on, as at a LOAD
+            } else {
+                RequestCoop(false, "NEW GAME: no co-op save file");
+                Log("new game: Yes with Co-op, but the co-op save file can't be used now: the Steam save, co-op off");
+            }
         } else {
             CoopSaveSelect(false);
+            RequestCoop(false, yes ? "NEW GAME with Play Style Single Player" : "NEW GAME's window closed");
         }
+        g_mine = kNotReady;
         Log("new game: the window closed: %s", !yes          ? "back to the title"
                                                : g_pick == 1 ? "Yes, Co-op (the co-op save file)"
                                                              : "Yes, Single Player (your Steam save)");
@@ -267,6 +404,7 @@ bool __fastcall HookWindow(void* task) {
 }  // namespace
 
 const std::uint8_t* NewGameText(int id) {
+    if (g_open && g_phase == Phase::kSettings && g_pick == 1 && id == kMsgBegin) return g_begin;
     if (!g_open || g_phase != Phase::kPlayStyle) return nullptr;
     switch (id) {
     case kMsgTitle: return g_title;
@@ -278,10 +416,35 @@ const std::uint8_t* NewGameText(int id) {
     }
 }
 
+void NewGameOnPacket(const char* buf, int n) {
+    ReadyPacket p;
+    if (n != static_cast<int>(sizeof(p))) return;
+    std::memcpy(&p, buf, sizeof(p));
+    if (p.version != 1) return;
+    if (p.state != Theirs()) Log("new game: the other player: %s", p.state == kNotReady ? "not ready" : p.state == kReady ? "ready" : p.state == kPlaying ? "in the game" : "ready, has seen us");
+    g_theirs = p.state;
+    g_theirMode = p.mode;
+    g_theirsAt = GetTickCount64();
+}
+
+void NewGameFrame() {
+    const ULONGLONG now = GetTickCount64();
+    // Started, or in the game: the other one doesn't wait for us (nor for a last packet it never heard).
+    const bool started = g_startedAt && now - g_startedAt < kAfterMs;
+    const bool field = ReadExe<std::uint8_t>(game::kInField) != 0 && ReadExe<std::uint8_t>(game::kNow) < 0x13;
+    if (!(g_open || started || field) || now - g_sentAt < (g_open || started ? 50u : 500u)) return;
+    g_sentAt = now;
+    const std::uint8_t mode = g_open || started ? static_cast<std::uint8_t>(Choices()[0]) : ReadExe<std::uint8_t>(kSaveMode);
+    ReadyPacket p {kMagic, 1, started || (field && !g_open) ? static_cast<std::uint8_t>(kPlaying) : g_mine, mode, {}};
+    AvatarLinkSendRaw(&p, sizeof(p));
+}
+
 void NewGameMenuInit() {
     LinkMenuEncode("Select play style.", g_title, sizeof(g_title));
     LinkMenuEncode("Single Player", g_single, sizeof(g_single));
     LinkMenuEncode("Co-op", g_coop, sizeof(g_coop));
+    LinkMenuEncode("Co-op", g_valueText, sizeof(g_valueText));
+    LinkMenuEncode("Begin with these settings?", g_begin, sizeof(g_begin));
     LinkMenuEncode("Play alone.\nSaves go to your normal save file.", g_helpSingle, sizeof(g_helpSingle));
     LinkMenuEncode("Play with a friend.\nSaves go to the co-op save file.", g_helpCoop, sizeof(g_helpCoop));
     LinkMenuEncode("Play Style", g_label, sizeof(g_label));
