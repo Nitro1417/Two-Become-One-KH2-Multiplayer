@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "avatar_link.hpp"
@@ -57,8 +58,9 @@ namespace kh2coop {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x4E32484B;  // "KH2N"
-constexpr std::uint16_t kVersion = 7;  // v2: the other player's counter (TODO 1.291); v3: the friend's medals (1.292); v4: presents; v5: presents
+constexpr std::uint16_t kVersion = 8;  // v2: the other player's counter (TODO 1.291); v3: the friend's medals (1.292); v4: presents; v5: presents
                                        // held; v6: a challenge's end, coins (1.462); v7: Phil's orbs (1.478)
+                                       // v8: the Struggle's orbs
 constexpr std::uintptr_t kMissionFlags = 4;     // bit 2: the setters are off (exe+0x3A39F0); 0x14: ended or failed
 constexpr std::uint32_t kSettersOff = 4, kEnded = 0x14;
 constexpr std::uintptr_t kMissionName = 0x40;   // its file's name, e.g. "B_EX150_LV99"
@@ -100,6 +102,8 @@ struct Packet {
     std::int32_t duration, value, state;
     Slot counters[3], gauges[3];
     std::int32_t extra;  // the friend's Sora's count for kPlayerCounters, -1 = none
+    std::uint8_t struggle, orbs;  // the Struggle's orbs are out on the host's floor, and how many lie there
+    std::int16_t orbAt[3][3];     // the places of up to 3 of them, others each packet
 };
 // Friend -> host, reliable: our own Sora's pickup changed a gauge (TODO 1.272). The state packet's magic, told apart by
 // its size and by who gets it.
@@ -475,6 +479,8 @@ void LogHostChanges(const Packet& p) {
     g_prevValid = true;
 }
 
+void FillStruggle(Packet& p);  // below, with the pickups
+
 void SendState() {
     std::uintptr_t exe = ExeBase();
     std::uintptr_t m = Mission();
@@ -490,6 +496,7 @@ void SendState() {
     std::memcpy(p.programs, here.programs, sizeof(p.programs));
     p.extra = -1;
     __try {
+        if (m) FillStruggle(p);
         if (m) {
             p.present = 1;
             p.extra = ExtraValueHost(m);
@@ -588,17 +595,21 @@ PFN_CoinTouch g_realCoinTouch = nullptr;
 constexpr std::uintptr_t kOrbManager = 0x2AEA3D0;
 constexpr std::uintptr_t kOrbTouch = 0x414600;   // (manager, place, orb): starts with the coin's bytes
 constexpr std::uintptr_t kOrbWorth = 0x5D0478;   // int[2]: 10, 1
+// Two Become One: the Struggle's orbs (PRIZE_TT), the coin's twin again. Its touch (exe+0x40FF50) lets any fighter take one:
+// + 1 on mission counter 0, or 1 for the opponent. See StruggleFrame.
+constexpr std::uintptr_t kStruggleManager = 0x2AEA190;
 constexpr std::uintptr_t kItemType = 0x14;       // u8: 0 a big orb, 1 a small one
 PFN_CoinTouch g_realOrbTouch = nullptr;
 int g_coins = 0, g_orbs[2] = {};  // friend: our Sora's coins and orbs (by type) since the last frame's end
 using PFN_Give = void(__fastcall*)(std::uintptr_t, std::uintptr_t);
-enum Kind : std::uint8_t { kMedal, kPresent, kSignalled, kCoin = kSignalled, kBigOrb, kOrb, kKinds };  // the first ones have a signal and a count
+enum Kind : std::uint8_t { kMedal, kPresent, kSignalled, kCoin = kSignalled, kBigOrb, kOrb, kStruggle, kKinds };  // the first ones have a signal and a count
 struct Pickup {
     const char* name;      // for the log: "medal", "present"
     std::int32_t signal;   // the take's signal (exe+0x3AABE0)
     std::uintptr_t count;  // the taker's count of them
 };
-constexpr Pickup kPickups[kKinds] = {{"medal", 0x11, 0xD1C}, {"present", 0x51, 0xD20}, {"coin", 0, 0}, {"big orb", 0, 0}, {"orb", 0, 0}};
+constexpr Pickup kPickups[kKinds] = {{"medal", 0x11, 0xD1C}, {"present", 0x51, 0xD20}, {"coin", 0, 0}, {"big orb", 0, 0}, {"orb", 0, 0},
+                                         {"Struggle orb", 0, 0}};
 constexpr int kMaxItems = 256;
 std::uintptr_t g_medalHead = 0;  // both: our player body at the last frame's end, and its counts then
 std::int32_t g_seen[kSignalled] = {-1, -1};
@@ -638,7 +649,7 @@ int FloorItems(int kind, std::uintptr_t* out, int max) {
         return n;
     }
     std::uintptr_t manager = 0, pool = 0, item = 0;
-    if (!ReadAny(ExeBase() + (kind == kCoin ? kCoinManager : kind >= kBigOrb ? kOrbManager : kMedalManager), &manager) || !manager || !ReadAny(manager + kItemPool, &pool) || !pool ||
+    if (!ReadAny(ExeBase() + (kind == kCoin ? kCoinManager : kind == kStruggle ? kStruggleManager : kind >= kBigOrb ? kOrbManager : kMedalManager), &manager) || !manager || !ReadAny(manager + kItemPool, &pool) || !pool ||
         !ReadAny(pool + kPoolFirst, &item))
         return 0;
     for (int guard = 0; item && guard < kMaxItems; ++guard) {
@@ -648,7 +659,7 @@ int FloorItems(int kind, std::uintptr_t* out, int max) {
         if (!ReadAny(item + kItemFlags, &flags) || !ReadAny(item + kItemTaker, &taker) || !ReadAny(item + kItemNext, &next) ||
             !ReadAny(item + kItemType, &type))
             break;
-        if ((flags & 1) && !taker && (kind < kBigOrb || kind == kBigOrb + type)) {
+        if ((flags & 1) && !taker && (kind < kBigOrb || kind == kStruggle || kind == kBigOrb + type)) {
             if (n < max) out[n] = item;
             ++n;
         }
@@ -763,7 +774,7 @@ void GiveFriendMedals() {
             ReadAny(held, &before);
             if (counted) {  // as its pickup does
                 std::int32_t worth = 1;
-                if (kind >= kBigOrb && !ReadAny(ExeBase() + kOrbWorth + (kind - kBigOrb) * 4, &worth)) worth = 1;
+                if (kind >= kBigOrb && kind != kStruggle && !ReadAny(ExeBase() + kOrbWorth + (kind - kBigOrb) * 4, &worth)) worth = 1;
                 reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uintptr_t, int)>(ExeBase() + kFlyTo)(best, copy, 0);
                 reinterpret_cast<void(__fastcall*)(int, int)>(ExeBase() + game::kMissionCount)(worth, 0);
             } else if (kind == kPresent) reinterpret_cast<PFN_Give>(ExeBase() + kTakeBox)(best, copy);
@@ -798,6 +809,150 @@ void __fastcall HookOrbTouch(std::uintptr_t manager, std::uintptr_t place, std::
     if (Took(g_realOrbTouch, manager, place, orb) && type < 2) ++g_orbs[type];
 }
 
+// ---- the Struggle's orbs (Two Become One, their report 2026-12-30: 'the orb counter gets stuck at 197 when we got them all') ----
+// Each game knocks out and scatters its own orbs, and only the host's counters count. The friend's own pickups were lost,
+// and orbs still lying on the host's floor were on no screen but the host's. Now, while the host's mission counts here:
+//   friend: only our own Sora takes orbs from our floor; each is sent, and the host pays it with its nearest one
+//           (GiveFriendMedals). Our floor is kept at as many orbs as the host's: a difference that lasts is made up for,
+//           a missing one at the place of one of the host's.
+//   host:   the copy takes none by walking (its player's pickups come as above). Counters and orbs together always make
+//           the number the match began with: orbs that got lost for good are dropped again beside our Sora.
+constexpr std::uintptr_t kStruggleTouch = 0x40FF50;  // (manager, place, orb): each orb, each frame
+constexpr std::uint8_t kStruggleTouchBytes[] = {0x40, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x41, 0xF6, 0x40, 0x28, 0x01};
+constexpr std::uintptr_t kTouches = 0x413540;        // (item, actor, 0, 0) -> bool
+constexpr std::uintptr_t kStruggleKinds = 0x5CE6E0;  // 0x10 bytes each; a hit on Sora drops kind 0, on the opponent kind 2
+constexpr std::uintptr_t kMakeItem = 0x3DC950;       // (manager, kind, place) -> item, thrown up at random; 0 = pool full
+constexpr std::uintptr_t kNoTake = 0x194;            // actor: bit 6 set = takes no orb (the touch's own check)
+constexpr int kStruggleLasts = 45, kStruggleLost = 180;  // frames a difference lasts before it is made up for
+PFN_CoinTouch g_realStruggleTouch = nullptr;
+int g_struggleTaken = 0;  // friend: our Sora's since the last frame's end
+
+std::uintptr_t StruggleManager() {
+    std::uintptr_t manager = 0;
+    return g_realStruggleTouch && ReadAny(ExeBase() + kStruggleManager, &manager) ? manager : 0;
+}
+
+void __fastcall HookStruggleTouch(std::uintptr_t manager, std::uintptr_t place, std::uintptr_t orb) {
+    if (g_host) {
+        const std::uintptr_t copy = PuppetPeerHere() ? PuppetCloneActor() : 0;
+        std::uint32_t flags = 0;
+        if (!copy || !ReadAny(copy + kNoTake, &flags)) return g_realStruggleTouch(manager, place, orb);
+        *reinterpret_cast<std::uint32_t*>(copy + kNoTake) = flags | 0x40;
+        g_realStruggleTouch(manager, place, orb);
+        *reinterpret_cast<std::uint32_t*>(copy + kNoTake) = flags;
+        return;
+    }
+    if (!HostOwnsHere()) return g_realStruggleTouch(manager, place, orb);
+    std::uint32_t flags = 0, noTake = 0;
+    std::uintptr_t taker = 1, sora = 0;
+    std::int32_t motion = -1;
+    // The touch's own checks: not in a hit's motion (10 to 39), not in those from 140 to 150.
+    if (!ReadAny(orb + kItemFlags, &flags) || !(flags & 1) || !ReadAny(orb + kItemTaker, &taker) || taker ||
+        !ReadAny(ExeBase() + game::kListHead, &sora) || !sora || !ReadAny(sora + kNoTake, &noTake) || (noTake & 0x40) ||
+        !ReadAny(sora + game::kActorMotion, &motion) || (motion >= 10 && motion <= 39) || (motion >= 140 && motion <= 150))
+        return;
+    if (!reinterpret_cast<bool(__fastcall*)(std::uintptr_t, std::uintptr_t, float, float)>(ExeBase() + kTouches)(orb, sora, 0.0f, 0.0f))
+        return;
+    reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uintptr_t, int)>(ExeBase() + kFlyTo)(orb, sora, 0);
+    ++g_struggleTaken;
+}
+
+void DropStruggle(const float (&at)[3], bool still) {
+    alignas(16) float place[4] = {at[0], at[1], at[2], 1.0f};
+    const std::uintptr_t item = reinterpret_cast<std::uintptr_t(__fastcall*)(std::uintptr_t, std::uintptr_t, float*)>(
+        ExeBase() + kMakeItem)(StruggleManager(), ExeBase() + kStruggleKinds, place);
+    if (!item) return;
+    *reinterpret_cast<std::uint32_t*>(item + kItemFlags) |= 4;  // as the game's own drop does
+    if (still) *reinterpret_cast<float*>(item + 0x2C) = *reinterpret_cast<float*>(item + 0x34) = 0.0f;  // straight up and down
+}
+
+// Those nobody has taken, also the ones still in the air that can't be picked up yet.
+int StruggleOrbsLeft() {
+    std::uintptr_t manager = StruggleManager(), pool = 0, item = 0;
+    if (!manager || !ReadAny(manager + kItemPool, &pool) || !pool || !ReadAny(pool + kPoolFirst, &item)) return 0;
+    int n = 0;
+    for (int guard = 0; item && guard < kMaxItems; ++guard) {
+        std::uintptr_t taker = 1;
+        std::uint32_t next = 0;
+        if (!ReadAny(item + kItemTaker, &taker) || !ReadAny(item + kItemNext, &next)) break;
+        if (!taker) ++n;
+        item = DecodeHandle(next);
+    }
+    return n;
+}
+
+void FillStruggle(Packet& p) {
+    if (!StruggleManager()) return;
+    static std::uintptr_t items[kMaxItems];
+    static int turn = 0;
+    const int n = FloorItems(kStruggle, items, kMaxItems);
+    p.struggle = 1;
+    p.orbs = static_cast<std::uint8_t>(n > 255 ? 255 : n);
+    for (int i = 0; i < 3 && i < n; ++i) {
+        float at[3] {};
+        ReadPlace(items[turn++ % n], at);
+        for (int k = 0; k < 3; ++k) p.orbAt[i][k] = static_cast<std::int16_t>(at[k] < -32000 ? -32000 : at[k] > 32000 ? 32000 : at[k]);
+    }
+    if (turn > 1000000) turn = 0;
+}
+
+void StruggleFrame(std::uintptr_t body) {
+    static int lasts = 0, least = 0, begun = 0, logs = 0;
+    static std::uintptr_t match = 0;
+    const std::uintptr_t manager = StruggleManager(), m = manager ? Mission() : 0;
+    if (!m || (ReadAt<std::uint32_t>(m + kMissionFlags) & kEnded) || manager != match) {
+        match = m ? manager : 0;
+        lasts = begun = g_struggleTaken = 0;
+        return;
+    }
+    if (g_host) {
+        if (!InUse(ReadAt<std::uint32_t>(CounterSlot(m, 0) + kSlotFlags)) || !InUse(ReadAt<std::uint32_t>(CounterSlot(m, 1) + kSlotFlags))) return;
+        const int all = ReadAt<std::int32_t>(CounterSlot(m, 0) + kSlotValue) + ReadAt<std::int32_t>(CounterSlot(m, 1) + kSlotValue) + StruggleOrbsLeft();
+        const std::int32_t most = ReadAt<std::int32_t>(CounterSlot(m, 0) + kSlotMax);  // 200: every orb of a match
+        if (all > begun) begun = most > 0 && all > most ? most : all;
+        if (all >= begun || !body) {
+            lasts = 0;
+            return;
+        }
+        least = lasts ? (begun - all < least ? begun - all : least) : begun - all;
+        if (++lasts < kStruggleLost) return;
+        lasts = 0;
+        float at[3];
+        if (!ReadPlace(body + game::kActorEntity + game::kEntityPos, at)) return;
+        for (int i = 0; i < least && i < 30; ++i) DropStruggle(at, false);
+        if (logs++ < 60) Log("mission sync: %d of the Struggle's %d orbs were lost (%d left): dropped again beside our Sora", least, begun, all);
+        return;
+    }
+    if (!HostOwnsHere() || !g_hostPacket.struggle) {
+        lasts = g_struggleTaken = 0;
+        return;
+    }
+    if (g_struggleTaken) SendOwnMedal(kStruggle, g_struggleTaken, body);
+    g_struggleTaken = 0;
+    static std::uintptr_t items[kMaxItems];
+    const int ours = FloorItems(kStruggle, items, kMaxItems), off = g_hostPacket.orbs - ours;  // > 0: we lack some
+    if (!off || (lasts && (off > 0) != (least > 0))) {
+        lasts = 0;
+        if (!off) return;
+    }
+    least = lasts && std::abs(least) < std::abs(off) ? least : off;
+    if (++lasts < kStruggleLasts) return;
+    lasts = 0;
+    int done = 0;
+    if (least > 0) {
+        for (; done < least && done < 3 && done < g_hostPacket.orbs; ++done) {
+            const std::int16_t* h = g_hostPacket.orbAt[done];
+            const float at[3] = {static_cast<float>(h[0]), static_cast<float>(h[1]), static_cast<float>(h[2])};
+            DropStruggle(at, true);
+        }
+    } else if (const std::uintptr_t copy = PuppetCloneActor()) {
+        for (; done < -least && done < ours; ++done)
+            reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uintptr_t, int)>(ExeBase() + kFlyTo)(items[done], copy, 0);
+    }
+    if (done && logs++ < 60)
+        Log("mission sync: the host's floor has %d Struggle orbs, ours %d: %d %s", g_hostPacket.orbs, ours, done, least > 0 ? "added" : "taken away");
+}
+
 // Both games, each frame in the field: our own takes since the last frame's end (sent by the friend), our body's counts
 // now, and a line when our floor's items change (where they lie, to compare the two games).
 void MedalFrame() {
@@ -825,6 +980,7 @@ void MedalFrame() {
     for (int type = 0; type < 2; ++type)
         if (g_orbs[type] && HostOwnsHere()) SendOwnMedal(kBigOrb + type, g_orbs[type], body);
     g_coins = g_orbs[0] = g_orbs[1] = 0;
+    StruggleFrame(body);
     for (int kind = 0; kind < kSignalled; ++kind) {
         // Ours when a take's signal came since the last frame's end and our same body's count rose; the other Sora's
         // copy's takes leave ours. Medals send the rise, presents the count our Sora holds now.
@@ -1106,6 +1262,10 @@ void MissionSyncInit(bool host) {
     if (g_on && !host && !HookFunction(kOrbTouch, kCoinTouchBytes, sizeof(kCoinTouchBytes), reinterpret_cast<void*>(HookOrbTouch),
                                        reinterpret_cast<void**>(&g_realOrbTouch), "orb pickup (the friend's orbs in Phil's training, TODO 1.478)"))
         Log("mission sync: the friend's orbs won't reach the host (no hook)");
+    if (g_on && !HookFunction(kStruggleTouch, kStruggleTouchBytes, sizeof(kStruggleTouchBytes),
+                              reinterpret_cast<void*>(HookStruggleTouch), reinterpret_cast<void**>(&g_realStruggleTouch),
+                              "orb pickup in the Struggle"))
+        Log("mission sync: the Struggle's orbs stay each game's own (no hook)");
     g_testMedal = g_on && !host && EnvInt("KH2COOP_TEST_MEDAL", 0) == 1;
     g_testOnePerPickup = g_on && host && EnvInt("KH2COOP_TEST_MEDAL", 0) == 2;
     if (g_testOnePerPickup)

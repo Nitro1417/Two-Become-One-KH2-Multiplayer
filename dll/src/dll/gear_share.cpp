@@ -60,6 +60,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <utility>
+#include <initializer_list>
 
 #include "avatar_link.hpp"
 #include "common.hpp"
@@ -1351,6 +1353,125 @@ void ClientFrame() {
     }
 }
 
+std::uint16_t Version();
+// ---- The companions' levels: the host's in both games (Two Become One, the user's word 2026-12-31). ----
+// Each save levels its own companions from its own EXP (exe+0x3ECF30: the total at exe+0x9ACF90 against each record's
+// level table), so a player with EXP Zero kept Donald and Goofy at level 1 while the other's grew. Now the host's records
+// count: "KH2l" carries one companion's level, max HP / MP, bonus stats and ability list, at once on a change and all in
+// turn; the client writes them, and its own EXP levels only its own character (GearShareLevelUp). The host's EXP Zero
+// thus holds for them in both games. Gear, equipped abilities and Customize stay the shared set above.
+#pragma pack(push, 1)
+struct LevelPacket {
+    std::uint32_t magic;
+    std::uint16_t version;
+    std::uint32_t build;
+    std::uint32_t seq;
+    std::uint8_t record;
+    std::uint8_t stat[8];  // the record's bytes kStatAt
+    std::uint16_t ability[80];
+};
+#pragma pack(pop)
+constexpr std::uint32_t kLevelMagic = 0x6C32484B;  // "KH2l"
+constexpr int kLevelEvery = 6;                     // frames between two sends: all eleven in about a second
+constexpr std::uintptr_t kNowHp = 4, kMaxHp = 5, kNowMp = 6, kMaxMp = 7, kLevel = 0xF;
+constexpr std::uintptr_t kStatAt[8] = {kMaxHp, kMaxMp, 8, 9, 0xA, 0xB, 0xE, kLevel};  // AP, strength, magic, defense, growth
+constexpr int kStatLevel = 7;
+constexpr std::uint8_t kTopLevel = 99;  // the game's level-up leaves a record at 99 alone
+LevelPacket g_level[kCompanions] = {};  // host: as last sent; client: the host's newest
+bool g_levelKnown[kCompanions] = {};
+std::uint32_t g_levelSeq = 0;
+std::uint8_t g_ownLevel[kCompanions] = {};  // client, inside the game's level-up: the level put back after it, 0 none
+
+LevelPacket ReadLevel(int c) {
+    LevelPacket p{};
+    p.magic = kLevelMagic;
+    p.version = Version();
+    p.build = AvatarLinkBuild();
+    p.record = static_cast<std::uint8_t>(c);
+    const std::uint8_t* r = Rec(c);
+    for (int k = 0; k < 8; ++k) p.stat[k] = r[kStatAt[k]];
+    std::memcpy(p.ability, r + kAbilities, sizeof(p.ability));
+    return p;
+}
+
+void HostLevelFrame() {
+    if (g_frame % kLevelEvery) return;
+    static int turn = 0;
+    int send = 0;
+    LevelPacket now{};
+    for (int c = 2; c < 2 + kCompanions && !send; ++c) {
+        if (!HasSlots(c)) continue;
+        now = ReadLevel(c);
+        now.seq = g_level[c - 2].seq;
+        if (!g_levelKnown[c - 2] || std::memcmp(&now, &g_level[c - 2], sizeof(now)) != 0) send = c;
+    }
+    for (int k = 0; k < kCompanions && !send; ++k) {
+        turn = (turn + 1) % kCompanions;
+        if (HasSlots(2 + turn)) send = 2 + turn;
+    }
+    now = ReadLevel(send);
+    now.seq = ++g_levelSeq;
+    g_level[send - 2] = now;
+    g_levelKnown[send - 2] = true;
+    AvatarLinkSendRaw(&now, static_cast<int>(sizeof(now)));
+}
+
+// The same abilities as often each, whatever is equipped and in whatever order.
+bool SameAbilities(const std::uint16_t* a, const std::uint16_t* b) {
+    for (const std::uint16_t* list : {a, b})
+        for (int k = 0; k < kAbilityCount; ++k) {
+            const int id = list[k] & ~kEquipped;
+            int more = 0;
+            for (int j = 0; id && j < kAbilityCount; ++j) more += ((a[j] & ~kEquipped) == id) - ((b[j] & ~kEquipped) == id);
+            if (more) return false;
+        }
+    return true;
+}
+
+// Client: the host's level, stats and abilities into our record, unless our player is on him right now.
+void ClientLevelFrame() {
+    if (!PeerFresh() || !g_peer.fromHost) return;
+    for (int c = 2; c < 2 + kCompanions; ++c) {
+        const int i = c - 2;
+        if (!HasSlots(c) || !g_levelKnown[i] || g_hold[i]) continue;
+        const Entry* e = PeerOf(c);
+        if (e && e->owner == kClientHas) continue;
+        const LevelPacket& h = g_level[i];
+        std::uint8_t* r = Rec(c);
+        const int was = r[kLevel];
+        bool stats = false;
+        for (int k = 0; k < 8; ++k)
+            if (r[kStatAt[k]] != h.stat[k]) r[kStatAt[k]] = h.stat[k], stats = true;
+        if (r[kNowHp] > r[kMaxHp]) r[kNowHp] = r[kMaxHp];
+        if (r[kNowMp] > r[kMaxMp]) r[kNowMp] = r[kMaxMp];
+        // His sheet in the room too: the game writes its maxima back into the record each frame (a missed boss bonus had
+        // raised them: 25 / 32 where the host's Donald has 25 / 25).
+        if (const std::uintptr_t sheet = stats ? OwnSheet(c) : 0) {
+            for (const auto& [now, max] : {std::pair{0, r[kMaxHp]}, std::pair{static_cast<int>(game::kSheetMp), r[kMaxMp]}}) {
+                auto* v = reinterpret_cast<std::int32_t*>(sheet + now);
+                if (v[1] == max) continue;
+                v[1] = max;
+                if (v[0] > max) v[0] = max;
+            }
+        }
+        auto* own = reinterpret_cast<std::uint16_t*>(r + kAbilities);
+        const bool abilities = !SameAbilities(own, h.ability);
+        if (abilities) {
+            int autoLimit = -1;  // on or off is each player's own (companion_kit.cpp)
+            for (int k = 0; k < kAbilityCount; ++k)
+                if ((own[k] & ~kEquipped) == kAutoLimit) autoLimit = own[k] & kEquipped;
+            std::memcpy(own, h.ability, sizeof(h.ability));
+            for (int k = 0; k < kAbilityCount && autoLimit >= 0; ++k)
+                if ((own[k] & ~kEquipped) == kAutoLimit) own[k] = static_cast<std::uint16_t>(kAutoLimit | autoLimit);
+        }
+        if (!stats && !abilities) continue;
+        g_maxApStale[i] = true;  // until his sheet is rebuilt
+        KitWritten(c);
+        Note("gear share: %s is the host's now: level %d (was %d)%s", Name(c), r[kLevel], was,
+             abilities ? ", with the host's abilities" : "");
+    }
+}
+
 std::uint16_t g_testVersion = 0;  // KH2COOP_TEST_GEAR_VERSION (bench): the version we send and take instead of kVersion
 std::uint16_t Version() { return g_testVersion ? g_testVersion : kVersion; }
 
@@ -1935,6 +2056,8 @@ void GearShareFrame() {
         TagsFrame();
         if (g_host) HostFrame();
         else ClientFrame();
+        if (g_host) HostLevelFrame();
+        else ClientLevelFrame();
         ApFrame();
         AfterWrites();
         Snapshot();
@@ -1957,6 +2080,44 @@ const char* EntriesBad(const Packet& p) {
             if (p.entry[j].record == r) return "a record twice";
     }
     return nullptr;
+}
+
+// Client: the host's companion levels ("KH2l").
+void GearShareOnLevelPacket(const char* buf, int n) {
+    if (!g_on || g_host || n != static_cast<int>(sizeof(LevelPacket))) return;
+    LevelPacket p;
+    std::memcpy(&p, buf, sizeof(p));
+    if (p.version != Version() || p.build != AvatarLinkBuild() || p.record > 13 || !HasSlots(p.record)) return;
+    const int i = p.record - 2;
+    if (g_levelKnown[i] && p.seq <= g_level[i].seq && g_level[i].seq - p.seq < 64) return;  // late (or a restart)
+    const char* bad = !p.stat[kStatLevel] || p.stat[kStatLevel] > kTopLevel ? "level" : !p.stat[0] ? "max HP" : nullptr;
+    for (int k = 0; k < kAbilityCount && !bad; ++k)
+        if ((p.ability[k] & ~kEquipped) && !IsAbility(static_cast<std::uint16_t>(p.ability[k] & ~kEquipped))) bad = "abilities";
+    if (bad) {
+        static int s_bad = 0;
+        if (s_bad++ < 5) Log("gear share: the host's level of %s refused: its %s", Name(p.record), bad);
+        return;
+    }
+    g_level[i] = p;
+    g_levelKnown[i] = true;
+}
+
+// Around the game's own level-up (copy_sheet.cpp). Client with the host there: our EXP is our own character's, so the
+// companions read as level 99 for the call and the game passes them over (no level, no ability, no 'level up' of theirs).
+void GearShareLevelUp(bool before) {
+    if (!g_on || g_host) return;
+    const bool follow = before && PeerFresh() && g_peer.fromHost;
+    for (int i = 0; i < kCompanions; ++i) {
+        if (!HasSlots(2 + i)) continue;
+        std::uint8_t& level = Rec(2 + i)[kLevel];
+        if (follow && g_levelKnown[i] && level) {
+            g_ownLevel[i] = level;
+            level = kTopLevel;
+        } else if (!before && g_ownLevel[i]) {
+            level = g_ownLevel[i];
+            g_ownLevel[i] = 0;
+        }
+    }
 }
 
 void GearShareOnPacket(const char* buf, int n) {

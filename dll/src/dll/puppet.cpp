@@ -33,6 +33,7 @@
 #include "scene_sync.hpp"
 #include "shared_move.hpp"
 #include "menu_sora.hpp"
+#include "status_peer.hpp"
 #include "target_row.hpp"
 #include "world_census.hpp"
 #include "world_sync.hpp"
@@ -546,6 +547,10 @@ void DriveMotion(std::uintptr_t actor) {
     constexpr int kMotionSummonCall = 138;
     if (!known && g_lastMotion == kMotionSummonCall && CompanionSyncPeerSummonState() == 1) return;
     if (!known) motion = g_pose.airborne ? kMotionFall : kMotionIdle;
+    // Two Become One: their own Start menu stops their Sora in the middle of a step while our game goes on: it stands
+    // here instead of walking or running in place, until they close it (their report 2026-12-30).
+    const bool menuStop = (motion == 1 || motion == 2) && PauseSyncPeerInMenu();
+    if (menuStop) motion = kMotionIdle;
     // The peer's game started the same attack motion again (its time, in frames, fell back: Wisdom's 154 and the
     // forms' 183 in combos, bench 2026-11-11); the copy, set only when the id changes, played the old one on, without
     // its triggers (DECISIONS E4 d). KH2COOP_PUPPET_RESTART=1 starts it again; else only logged.
@@ -605,6 +610,7 @@ void DriveMotion(std::uintptr_t actor) {
     if (useBlend < 0) useBlend = EnvInt("KH2COOP_COPY_BLEND", 1) != 0;
     float blend = useBlend && !again && motion == g_pose.motion && g_lastMotion >= 0
                       ? static_cast<float>(g_pose.motionBlend)
+                  : menuStop && useBlend && g_lastMotion >= 0 ? 8.0f
                       : 0.0f;
     g_forceCtrl = actor + game::kActorMotCtrl, g_forceMotion = static_cast<int>(motion), g_forceVariant = variant;
     g_lastVariant = variant;
@@ -752,10 +758,46 @@ void TickTimedEffect(std::uintptr_t a) {
     }
 }
 
+// Two Become One: the stars round a knocked-out companion's head. FriendAI makes them too (exe+0x3C3660: system effect 0x0E
+// in actor+0xDC8, put at the actor's body shape of kind 0x10 every frame, faded once it leaves motion 54), so the friend's
+// Donald and Goofy lay with none. The same steps, on the same slot: its own AI can go on with it.
+void TickKnockedOutStars(std::uintptr_t a) {
+    __try {
+        constexpr int kStars = 0x0E, kKnockedOut = 54;
+        const std::uintptr_t exe = ExeBase();
+        auto* slot = reinterpret_cast<std::uintptr_t*>(a + 0xDC8);
+        const bool out = *reinterpret_cast<const std::int32_t*>(a + game::kActorMotion) == kKnockedOut;
+        if (!out) {
+            if (*slot) reinterpret_cast<void(__fastcall*)(std::uintptr_t)>(exe + 0x2BE8E0)(*slot);  // fades out
+            *slot = 0;
+            return;
+        }
+        if (!*slot && (*reinterpret_cast<const std::uint32_t*>(a + game::kActorFlags) & 4) != 0) {
+            std::uintptr_t pax = 0;
+            std::uint32_t mode = 0;
+            if (!ReadAny(exe + game::kEffectMode, &mode) || mode != 1 || !ReadAny(exe + game::kSystemFx, &pax) || !pax) return;
+            using PFN_Start = std::uintptr_t(__fastcall*)(std::uintptr_t, std::uint32_t, std::uint32_t, std::uint32_t,
+                                                          std::uint32_t, std::uintptr_t);
+            *slot = reinterpret_cast<PFN_Start>(exe + game::kHolderEffectStart)(exe + game::kSystemFx, kStars, 1, 1, 0, 0);
+            static std::uint32_t logs = 0;
+            if (logs++ < 20) Log("puppet: %s is knocked out: its stars %s", WhoIs(a), *slot ? "are on" : "could not be made");
+        }
+        if (!*slot) return;
+        const std::uintptr_t head = reinterpret_cast<std::uintptr_t(__fastcall*)(std::uintptr_t, int, int)>(exe + 0x3B5650)(a, 0x10, -1);
+        if (!head) return;
+        alignas(16) std::uint32_t shape[16] = {};
+        reinterpret_cast<void(__fastcall*)(void*, std::uintptr_t, std::uintptr_t)>(exe + 0x3C9C00)(shape, a, head);
+        const std::uintptr_t place = reinterpret_cast<std::uintptr_t(__fastcall*)(std::uintptr_t)>(exe + 0x2BE970)(*slot);
+        if (place) std::memcpy(reinterpret_cast<void*>(place), shape + 6, 16);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 void __fastcall HookFriendAi(void* typeHandler, void* actor) {
     auto a = reinterpret_cast<std::uintptr_t>(actor);
     if (WorldSyncSkipAi(a)) {  // a companion copying the host's (world_sync.cpp)
         TickTimedEffect(a);
+        TickKnockedOutStars(a);
         return;
     }
     if (g_active && a == g_actor) {
@@ -1080,7 +1122,10 @@ const char* WhoIs(std::uintptr_t actor) {
 // "attack", comes through the hit handler exe+0x3D60C0 (returns to exe+0x3D613C), an item through
 // exe+0x3C4B80 -> 0x3C0C30 (returns to exe+0x3C4C5E). HP orbs come through neither.
 constexpr int kHealOther = 0, kHealCure = 1, kHealItem = 2;
-constexpr std::uint32_t kCureReturn = 0x3D613C, kItemReturn = 0x3C4C5E;
+constexpr std::uint32_t kCureReturn = 0x3D613C;
+// exe+0x3C4B80's calls: a Potion's HP, an Ether's MP, then the HP and MP of Elixir, Megalixir and Tent (these three were
+// taken for orbs: a friend's Megalixir never reached the host's companions; Two Become One 2026-12-31).
+constexpr std::uint32_t kItemReturns[] = {0x3C4C5E, 0x3C4C71, 0x3C4C84, 0x3C4C91};
 // The copy isn't one of the actors a Cure heals, and an item used on it lands on our own Sora (it
 // has Sora's character id). So a Cure that heals our Sora with the copy this close, and an item
 // used on the copy, are sent to the other player instead. The reach is an estimate (logged).
@@ -1118,7 +1163,8 @@ int HealSource() {
     for (USHORT i = 0; i < n; ++i) {
         auto f = reinterpret_cast<std::uintptr_t>(frames[i]);
         if (f == exe + kCureReturn) return kHealCure;
-        if (f == exe + kItemReturn) return kHealItem;
+        for (std::uint32_t item : kItemReturns)
+            if (f == exe + item) return kHealItem;
     }
     return kHealOther;
 }
@@ -1402,6 +1448,38 @@ void __fastcall HookItemApply(std::uint8_t* use) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     g_realItemApply(use);
+}
+
+// Two Become One 2026-12-31 (the user: a Tent heals the party, and the other player is in it): the Start menu's items don't
+// go through the item use above but straight to exe+0x3C4AB0(item, target character, user, rate) (the menu's two calls), so
+// a Tent, which only the menu has, never reached the other player. Whole-party items only: the menu's target list has no
+// row for them. In the same room, as in the field.
+constexpr std::uintptr_t kItemHeal = 0x3C4AB0;
+constexpr std::uint8_t kItemHealBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20};
+constexpr std::uint32_t kMenuItemReturns[] = {0x34D923, 0x350EB3};
+using PFN_ItemHeal = bool(__fastcall*)(int, int, int, int);
+PFN_ItemHeal g_realItemHeal = nullptr;
+
+bool __fastcall HookItemHeal(int item, int target, int user, int rate) {
+    const auto from = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - ExeBase();
+    const bool menu = from == kMenuItemReturns[0] || from == kMenuItemReturns[1];
+    __try {
+        if (menu && (item == 5 || item == 6 || item == 7 || item == 0x83)) {
+            const std::uintptr_t row = ItemRow(item);
+            const int power = row ? std::min<int>(100, *reinterpret_cast<const std::uint16_t*>(row + 4)) : 0;
+            const int hp = item == 0x83 ? 100 : item == 6 ? 0 : power, mp = item == 5 ? 0 : power;
+            // Not g_active/CloneAlive: the room stands still under our menu, so both say no there. Their place says it.
+            PeerPose p;
+            const std::uintptr_t at = ExeBase() + game::kNow;
+            const bool here = AvatarLinkPeerNow(p) && p.hasActor && p.world == *reinterpret_cast<const std::uint8_t*>(at) &&
+                              p.room == *reinterpret_cast<const std::uint8_t*>(at + 1);
+            if (here && (hp > 0 || mp > 0)) AvatarLinkSendHeal(hp, kHealItem, ItemInfo(item, mp, kFxOnYou));
+            Log("heal: %s used in the Start menu (item %d): %s (%d%% HP, %d%% MP)", item == 0x83 ? "Tent" : "party item", item,
+                here ? "the other player is healed too" : "the other player isn't in this room", hp, mp);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return g_realItemHeal(item, target, user, rate);
 }
 
 // HP change funnel: copy damage forwarding, world sync, the downed rule, heals. Calls through.
@@ -2075,7 +2153,11 @@ void __fastcall HookApplyHit(void* victim, void* hit) {
                 std::uintptr_t attacker = HandleToPtr(*reinterpret_cast<const std::uint32_t*>(h + 0x10));
                 if (attacker && (*reinterpret_cast<const std::uint32_t*>(attacker + 0x6C8) & 0x80)) info |= kHitInfoAttackerFlag;
                 if (standIn) info |= kHitInfoOnMickey;
-                send = raw > 0;
+                // One that takes no HP but knocks back is the friend's too: the balls of the wall in the Twilight Town
+                // tunnel (02/0A) threw the host only (two PCs 2026-12-30). Never our own Sora's.
+                const bool knock = raw == 0 && *reinterpret_cast<const std::uint8_t*>(h + 0x26) != 0 && attacker &&
+                                   attacker != *reinterpret_cast<const std::uintptr_t*>(ExeBase() + game::kListHead);
+                send = raw > 0 || knock;
                 if (send) ReadHitShape(h, shape);
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -3359,6 +3441,10 @@ void __fastcall HookPerEntityUpdate(void* actor) {
                     int damage = OurHitRules(a, g_pendingDamage[i], static_cast<std::uint32_t>(g_pendingInfo[i]),
                                              reactionBefore, why, sizeof(why));
                     if (why[0]) Log("the peer's hit (-%d) on our Sora: %s", g_pendingDamage[i], why);
+                    if (g_pendingDamage[i] == 0 && !why[0] && !onMickey) {  // no HP: only its knock-back
+                        QueueReaction(0, static_cast<std::uint32_t>(g_pendingInfo[i]), g_pendingShape[i], g_pendingMark[i]);
+                        continue;
+                    }
                     if (damage <= 0) continue;
                     g_pendingDamage[i] = damage;
                     // Mickey flinches like Sora: the replay's reaction (exe+0x3D2FE0) is the game's general one, and a
@@ -3608,12 +3694,16 @@ void PuppetInit() {
                      reinterpret_cast<void**>(&g_realCmdExecute), "command execute (target = the copy?)");
     if (g_enabled) TargetRowInit();
     if (g_enabled) MenuSoraInit();  // after TargetRowInit: the box's name
+    if (g_enabled) StatusPeerInit();
     if (g_enabled && g_realApplyStatDelta)
         HookFunction(kLimitState, kLimitStateBytes, sizeof(kLimitStateBytes), reinterpret_cast<void*>(HookLimitState),
                      reinterpret_cast<void**>(&g_realLimitState), "Limit menu state (greyed with no companion)");
     if (g_enabled && g_realApplyStatDelta)
         HookFunction(kItemApply, kItemApplyBytes, sizeof(kItemApplyBytes), reinterpret_cast<void*>(HookItemApply),
                      reinterpret_cast<void**>(&g_realItemApply), "item use (items on the copy heal its owner)");
+    if (g_enabled && g_realApplyStatDelta)
+        HookFunction(kItemHeal, kItemHealBytes, sizeof(kItemHealBytes), reinterpret_cast<void*>(HookItemHeal),
+                     reinterpret_cast<void**>(&g_realItemHeal), "Start menu items (a Tent heals the other player too)");
     if (g_enabled)
         HookFunction(kCmdMenuUpdate, kCmdMenuUpdateBytes, sizeof(kCmdMenuUpdateBytes),
                      reinterpret_cast<void*>(HookCmdMenuUpdate), reinterpret_cast<void**>(&g_realCmdMenuUpdate),
@@ -3655,7 +3745,7 @@ void PuppetInit() {
 }
 
 void PuppetOnPeerHit(int damage, int react, int info, const HitShape& shape, std::uint32_t mark) {
-    if (!g_forwardHits || damage <= 0) return;
+    if (!g_forwardHits || damage < 0) return;  // 0: a knock-back alone
     if (g_pendingCount < kMaxPendingHits) {
         g_pendingDamage[g_pendingCount] = damage;
         g_pendingReact[g_pendingCount] = react;

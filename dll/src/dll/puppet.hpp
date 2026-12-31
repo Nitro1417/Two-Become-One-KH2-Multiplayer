@@ -45,6 +45,7 @@ struct PeerPose {
     float rideRel[12] = {};
     float rideTurn[3] = {};
     std::int32_t rideMotion = -1;
+    std::int32_t exp = -1;        // the peer's EXP (save + 0x36E0), -1 unknown: the Status screen (status_peer.cpp)
     std::uint8_t drive[13] = {};  // the peer's own gauge's Drive bytes (game::kSheetDrive; TODO 3.24), unchecked
 };
 

@@ -102,7 +102,7 @@ void Join() {
         g_offerAt = 0;
     } else {
         Log("free roam: F6: can't join now: %s", why ? why : "?");
-        NoticeSay("You can't travel right now.");
+        NoticeSay("You can't travel right now.", 5000);
     }
 }
 
@@ -157,7 +157,7 @@ void FreeRoamFrame() {
             if (Apart()) {
                 char text[80];
                 std::snprintf(text, sizeof(text), "%s is at a story event: press F6 to join.", NoticePeerName());
-                NoticeSay(text);
+                NoticeSay(text, kOfferMs);
             }
         }
         const bool f6 = Front() && (GetAsyncKeyState(VK_F6) & 0x8000) != 0;

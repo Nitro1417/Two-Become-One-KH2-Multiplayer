@@ -34,6 +34,7 @@
 #include "liveness.hpp"
 #include "motion_mirror.hpp"
 #include "puppet.hpp"
+#include "solo_copy.hpp"
 #include "world_sync.hpp"
 
 namespace kh2coop {
@@ -47,6 +48,7 @@ constexpr std::uint32_t kResendMs = 2000;
 constexpr std::uintptr_t kWeaponOf = 0x3EF8B0;      // (kind, item) -> weapon object
 using game::kWeaponObject;                          // (entry, slot) -> the game's pick from our save
 using game::kObjectEntry;                           // (objId) -> object entry
+constexpr std::uint8_t kWeaponOfBytes[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xC9, 0x74, 0x3F, 0x85, 0xD2};
 constexpr std::uintptr_t kAskWeapon = 0x3E0A20;     // (kind, slot, objId, group, -1): the swap's file request
 constexpr std::uintptr_t kWeaponMotions = 0x3EF910; // (kind, slot, 0) -> the kind's weapon motion file name
 constexpr std::uintptr_t kDestroyWeapon = 0x3EFF20; // (weapon): hide, unlink, end, free its motion state and model now
@@ -99,6 +101,46 @@ struct Wait {
 };
 Wait g_wait[2] = {};                // slot 0: the Keyblade, slot 1: a form's second Keyblade (form_look.cpp)
 std::uint16_t g_failedItem = 0;     // an item whose Keyblade couldn't be made (its files didn't come)
+
+// Roxas's Kingdom Key is King Mickey's Keyblade (Two Become One, asked for 2026-12-31): the client's own, and the
+// client's as the host's copy shows it. Only item 0x29; every other Keyblade is the game's pick. The object is an unused
+// Keyblade's (W_EX010_Y0) that roxas_blade.py fills from the player's own files. Timeless River keeps its black and
+// white Kingdom Key: Mickey's has no picture for it.
+constexpr std::uint16_t kKingdomKey = 0x29;
+constexpr std::uint32_t kKingdomKeys[] = {0x67, 0x2BB, 0x6F3};  // W_EX010, _NM (Halloween, Christmas), _TR (Tron)
+constexpr std::uint32_t kRoxasKey = 0x6A;
+bool g_roxasKey = false;    // its model is installed
+bool g_forPeer = false;     // the pick is for the other player's Keyblade
+bool g_roxasKeyLogged[2] = {};
+using PFN_WeaponOf = std::uint32_t(__fastcall*)(int, int);
+PFN_WeaponOf g_realWeaponOf = nullptr;
+
+std::uint32_t __fastcall HookWeaponOf(int kind, int item) {
+    const std::uint32_t obj = g_realWeaponOf(kind, item);
+    if (item != kKingdomKey || !g_roxasKey || g_forPeer != AvatarLinkIsHost() || !SoloCopyRoxasShown()) return obj;
+    for (std::uint32_t k : kKingdomKeys)
+        if (obj == k) {
+            if (!g_roxasKeyLogged[g_forPeer]) Log("copy blade: %s Kingdom Key is King Mickey's (object %#x)", g_forPeer ? "the other player's" : "our", kRoxasKey);
+            g_roxasKeyLogged[g_forPeer] = true;
+            return kRoxasKey;
+        }
+    return obj;
+}
+
+// obj/W_EX010_Y0.mdlx next to our DLL's folder: the built mod's, so without it the game would show the rainbow one.
+bool RoxasKeyInstalled() {
+    HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCSTR>(&RoxasKeyInstalled), &self);
+    char path[MAX_PATH];
+    DWORD len = GetModuleFileNameA(self, path, MAX_PATH);
+    for (int up = 0; up < 2; ++up) {  // the file, then dll
+        char* slash = len && len < MAX_PATH ? std::strrchr(path, '\\') : nullptr;
+        if (!slash) return false;
+        *slash = 0;
+    }
+    return strcat_s(path, "\\obj\\W_EX010_Y0.mdlx") == 0 && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
 
 using PFN_GroupFree = void(__fastcall*)(int);
 PFN_GroupFree g_realGroupFree = nullptr;
@@ -413,6 +455,10 @@ void ReadOurs(Packet& p) {
 void CopyBladeInit() {
     if (!On()) return;
     g_testDelayMs = EnvInt("KH2COOP_TEST_BLADE_DELAY_MS", 0);
+    g_roxasKey = RoxasKeyInstalled() &&
+                 HookFunction(kWeaponOf, kWeaponOfBytes, sizeof(kWeaponOfBytes), reinterpret_cast<void*>(HookWeaponOf),
+                              reinterpret_cast<void**>(&g_realWeaponOf), "weapon object of an item (Roxas's Kingdom Key)");
+    Log("copy blade: Roxas's Kingdom Key: %s", g_roxasKey ? "King Mickey's Keyblade" : "the game's own (Mickey's isn't installed)");
     HookFunction(kGroupFree, kGroupFreeBytes, sizeof(kGroupFreeBytes), reinterpret_cast<void*>(HookGroupFree),
                  reinterpret_cast<void**>(&g_realGroupFree), "FileGroupFree");
     HookFunction(kPlacePass, kPlacePassBytes, sizeof(kPlacePassBytes), reinterpret_cast<void*>(HookPlacePass),
@@ -514,7 +560,14 @@ std::uint32_t CopyBladeWeaponOf(int kind, std::uint16_t item, std::uint8_t want)
     std::uintptr_t row = item ? Fn<std::uintptr_t(__fastcall*)(int)>(game::kItemRecord)(item) : 0;
     std::uint8_t type = 0;
     if (!row || !ReadAny(row + 2, &type) || type != want) return 0;
-    return Fn<std::uint32_t(__fastcall*)(int, int)>(kWeaponOf)(kind, item);
+    g_forPeer = true;
+    const std::uint32_t obj = Fn<std::uint32_t(__fastcall*)(int, int)>(kWeaponOf)(kind, item);
+    g_forPeer = false;
+    return obj;
+}
+
+std::uint32_t CopyBladeOurWeaponOf(int kind, std::uint16_t item) {
+    return item ? Fn<std::uint32_t(__fastcall*)(int, int)>(kWeaponOf)(kind, item) : 0;
 }
 
 std::uintptr_t CopyBladeOurWeapon() {

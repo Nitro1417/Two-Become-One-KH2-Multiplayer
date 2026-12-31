@@ -87,7 +87,7 @@ def _effects(data, model, name, out):
     for _, kind, nm, off, size in v2.bar_items(blob):
         if nm == b"face" and kind in faces and len(faces[kind]) == size:
             blob[off:off + size] = faces[kind]
-            if kind == 0x19:   # his picture sits lower in its frame than Sora's: smaller and higher
+            if kind == 0x19:   # (v2.PLAYER_FACE_SCALE / _UP: as in the prologue)
                 at = off + struct.unpack_from("<I", blob, off + 0x14)[0]
                 for g in range(struct.unpack_from("<I", blob, off + 0x10)[0]):
                     l, t, r, b = (round(v * v2.PLAYER_FACE_SCALE) for v in struct.unpack_from("<4i", blob, at + 0x14 * g))
@@ -115,6 +115,35 @@ def _effects(data, model, name, out):
     return written
 
 
+def _repaired(model):
+    """A model's bytes (.mdlx) without a mistake five of Roxas Complete's form faces have: the bone list of a part (its
+    count, then the bones, -1 between two pieces) goes one entry past its last piece. The game then takes the piece's end
+    mark for a bone, writes over its own pointer to the piece and crashes (2026-12-31, the Valor face in tt_event_808).
+    None of the game's own models has it. The count is made one less; everything else stays."""
+    f = bytearray(model)
+    files, = struct.unpack_from("<I", f, 4)
+    for k in range(files):
+        kind, _, _, start, _ = struct.unpack_from("<HH4sII", f, 16 + 16 * k)
+        if kind != 4:   # a model
+            continue
+        m = start + 0x90
+        while True:
+            after, = struct.unpack_from("<I", f, m + 12)
+            parts, = struct.unpack_from("<H", f, m + 0x1C)
+            for s in range(parts):
+                tags, bones = struct.unpack_from("<II", f, m + 0x20 + 0x20 * s + 16)
+                count, = struct.unpack_from("<I", f, m + bones)
+                tag = m + tags
+                for bone in struct.unpack_from(f"<{count}i", f, m + bones + 4):
+                    tag += 0x20 if bone < 0 else 0x10
+                if count > 1 and bone >= 0 and struct.unpack_from("<H", f, tag + 2)[0] != 0x3000:   # not a bone's tag
+                    struct.pack_into("<I", f, m + bones, count - 1)
+            if not after:
+                break
+            m += after
+    return bytes(f)
+
+
 def build(openkh, data_kh2, out):
     """Write the twin files and root/roxas_twins.yml under out. Returns (asset lines for mod.yml, how many bodies are
     Roxas Complete's). Raises if the game's table or Roxas Complete isn't there."""
@@ -127,9 +156,19 @@ def build(openkh, data_kh2, out):
     def put(src, rel):
         dst = os.path.join(out, *rel.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        if not (os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src)):
-            shutil.copyfile(src, dst)
         assets.append(rel)
+        with open(src, "rb") as f:
+            data = f.read()
+        try:
+            data = _repaired(data)
+        except struct.error:
+            pass   # not laid out as we know it: as it is
+        if os.path.exists(dst) and os.path.getsize(dst) == len(data):
+            with open(dst, "rb") as f:
+                if f.read() == data:
+                    return
+        with open(dst, "wb") as f:
+            f.write(data)
 
     for k, (sora, twin) in enumerate(TWINS):
         model = _name(rows[sora][8:0x28])

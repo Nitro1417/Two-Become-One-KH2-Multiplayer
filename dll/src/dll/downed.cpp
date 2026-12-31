@@ -21,8 +21,8 @@
 //     Healing Light). The game keeps them in Mickey's motion set only; the KH2
 //     Coop mod ships Sora's motion set with them added (tools/make_roxas/Msets.cs).
 //     Without them (another motion set: Drive forms, other worlds' variants,
-//     or a PC without the new file) the fallback is the death collapse 54 held
-//     at its most collapsed frame, and a plain stand-up (motion 0).
+//     or a PC without the new file) the fallback is the death collapse 54,
+//     floating in its own loop as on the Continue screen, and a plain stand-up (motion 0).
 //   - The Keyblade (user test 2026-10-06: it showed through the whole get-up in
 //     a fight): as in the rescue, it is put away while down and comes back at
 //     253's own frame trigger 238 (id 29 "weapon appears with effect", ~4 s in,
@@ -109,7 +109,6 @@ constexpr std::uint8_t kWeaponAppearFxBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0
 using game::kEffectStart;
 constexpr std::uint8_t kEffectStartBytes[] = {0x48, 0x83, 0xEC, 0x38, 0x4C, 0x8D, 0x91, 0x80, 0x00, 0x00, 0x00};
 constexpr std::uintptr_t kReshowFlashReturn = 0x3EFB69;  // after the Keyblade update's re-show flash call
-constexpr float kHoldFrame = 18.0f;                // most collapsed frame of 54 (it restarts after ~22)
 constexpr std::uint16_t kStart = 0x0008;
 constexpr int kGetUpFrames = 10;                   // a short beat standing before control returns
 constexpr int kAfterBattleFrames = 360;            // the game's companions: up ~6 s after the fight
@@ -117,6 +116,7 @@ constexpr int kAfterBattleFrames = 360;            // the game's companions: up 
 enum class State { Up, Down, GettingUp };
 bool g_on = false;
 State g_state = State::Up;
+bool g_starsOn = false;  // Two Become One: the stars are round our downed Sora's head (DownStars)
 std::uintptr_t g_actor = 0;        // our Sora while down / getting up
 live::Held g_actorHeld;            // ... as taken (TODO 8.15): the Keyblade reads need it the list head and still the same
 bool g_retakeOk = true;            // the last take again (DownedFrame) got a stamp; logged at each change
@@ -484,6 +484,7 @@ std::uint64_t __fastcall HookEffectStart(std::uintptr_t actor, std::uint64_t id,
 
 void GoUp(const char* why) {
     g_state = State::Up;
+    g_starsOn = false;
     g_mickeyHold = false;
     g_bossHold = false;
     g_fullGetUp = false;
@@ -526,6 +527,40 @@ std::uint64_t __fastcall HookFxStep(std::uintptr_t system, int offscreen) {
 
 }  // namespace
 
+// ---- Two Become One: the Struggle's orbs ----
+// The hit handler's end (exe+0x3D34A3) knocks orbs out of whoever was hit: 3 or 15, taken off that side's mission
+// counter. It asks nothing about a down, so an opponent kept hitting them out of a player lying there (two PCs
+// 2026-12-30), though the hit itself does nothing to them. A player who was down or getting up before this frame drops
+// none, in both games; the hit that takes them down still does.
+constexpr std::uintptr_t kStruggleOrbs = 0x410100;  // (hit result; +0x14 the handle of the one hit)
+constexpr std::uint8_t kStruggleOrbsBytes[] = {0x40, 0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x83, 0x3D};
+using PFN_StruggleOrbs = void(__fastcall*)(std::uintptr_t);
+PFN_StruggleOrbs g_realStruggleOrbs = nullptr;
+bool g_oursWasDown = false, g_theirsWasDown = false;  // as of this frame's start
+
+void __fastcall HookStruggleOrbs(std::uintptr_t hit) {
+    if ((g_oursWasDown || g_theirsWasDown) && hit) {
+        const std::uint32_t handle = ReadAt<std::uint32_t>(hit + 0x14);
+        const std::uintptr_t victim =
+            handle ? reinterpret_cast<std::uintptr_t (*)(std::uint32_t)>(ExeBase() + game::kDecodeHandle)(handle) : 0;
+        const bool ours = g_oursWasDown && victim && victim == Sora();
+        const bool theirs = g_theirsWasDown && victim && victim == PuppetCloneActor();
+        if (ours || theirs) {
+            static int logs = 0;
+            if (logs++ < 40 && ReadExe<std::uintptr_t>(0x2AEA190))  // the Struggle's orbs exist only there
+                Log("downed: a hit knocks no Struggle orbs out of %s: down", ours ? "our Sora" : "the other player");
+            return;
+        }
+    }
+    g_realStruggleOrbs(hit);
+}
+
+void StruggleOrbsFrame() {
+    PeerPose p;
+    g_oursWasDown = g_state != State::Up;
+    g_theirsWasDown = AvatarLinkPeerNow(p) && (p.downed || p.gettingUp);
+}
+
 void DownedInit() {
     if (EnvInt("KH2COOP_FX_OFFSCREEN_RUN", 1) == 1)
         HookFunction(kFxStep, kFxStepBytes, sizeof(kFxStepBytes), reinterpret_cast<void*>(HookFxStep),
@@ -534,6 +569,8 @@ void DownedInit() {
     if (!g_on) return;
     g_downFrames = EnvInt("KH2COOP_DOWN_SECONDS", 30) * 60;
     g_bossTimer = EnvInt("KH2COOP_DOWN_BOSS_TIMER", 0) == 1;
+    HookFunction(kStruggleOrbs, kStruggleOrbsBytes, sizeof(kStruggleOrbsBytes), reinterpret_cast<void*>(HookStruggleOrbs),
+                 reinterpret_cast<void**>(&g_realStruggleOrbs), "Struggle orbs knocked out by a hit");
     g_fxTrace = EnvInt("KH2COOP_FX_TRACE", 0) == 1;
     if (g_fxTrace)
         HookFunction(kPoolAlloc, kPoolAllocBytes, sizeof(kPoolAllocBytes), reinterpret_cast<void*>(HookPoolAlloc),
@@ -654,6 +691,16 @@ bool DownedBlocksMotion(std::uintptr_t actor) {
     return g_on && g_state != State::Up && actor == g_actor && !g_revertWanted && !g_formEnding;
 }
 
+// Two Become One: stars round a downed player's head, as the game has them on a knocked-out Donald or Goofy (asked for
+// 2026-12-31). Those a lying Sora has while Mickey fights: system effect 0x11, which follows its owner and ends with the
+// owner's next motion (F1600), so they are made again after each motion of ours.
+void DownStars(std::uintptr_t actor) {
+    constexpr int kStars = 0x11;
+    if (g_starsOn || !PuppetSystemFx(actor, kStars, 0)) return;
+    g_starsOn = true;
+    Log("downed: the stars round our Sora's head are on");
+}
+
 void DownedAfterUpdate(std::uintptr_t actor) {
     if (!g_on) return;
     NoteBoss(actor);
@@ -712,6 +759,7 @@ void DownedAfterUpdate(std::uintptr_t actor) {
         g_reviveHp = 0;
         SetHpAtLeast(actor, target, "getting up");
         g_state = State::GettingUp;
+        g_starsOn = false;  // the get-up's motion ends them
         g_since = g_frame;
         g_lastClock = 0.0f;
         g_weaponBack = false;
@@ -761,17 +809,25 @@ void DownedAfterUpdate(std::uintptr_t actor) {
     if (g_rescueMotions) {
         // Ours; the game's own changes stay blocked. From its own set: a claymore's ride is a 252 too, of the claymore's
         // set, and Sora stayed in the riding pose (TODO 1.364).
-        if (motion != kMotionLying || ReadAt<std::uintptr_t>(actor + game::kActorMotionBank)) PuppetSetMotion(actor, kMotionLying);
+        if (motion != kMotionLying || ReadAt<std::uintptr_t>(actor + game::kActorMotionBank)) {
+            PuppetSetMotion(actor, kMotionLying);
+            g_starsOn = false;
+        } else {
+            DownStars(actor);
+        }
         g_weaponHold = true;
         WeaponsOut(actor, true);  // put away while down (the game draws it in a fight)
         return;
     }
+    // Our own call; the game's own changes stay blocked. Two Become One: it was held on one frame, a stiff pose in the air
+    // (their report 2026-12-30). The file falls over in frames 0 to 4 and loops 4 to 14 (clock 8 to 28), the floating of
+    // the Continue screen; its sound and effect are on frame 0 only, so the loop doesn't repeat them.
     if (motion != kMotionKnockedOut) {
-        PuppetSetMotion(actor, kMotionKnockedOut);  // our own call; the game's own changes stay blocked
-        return;
+        PuppetSetMotion(actor, kMotionKnockedOut);
+        g_starsOn = false;
+    } else {
+        DownStars(actor);
     }
-    auto* clock = reinterpret_cast<float*>(actor + game::kActorMotionClock);
-    if (*clock >= kHoldFrame) *clock = kHoldFrame - 1.0f;  // the next update shows ~kHoldFrame again
 }
 
 void DownedMickeyHold() {
@@ -862,6 +918,7 @@ void CopyHoldFrame() {
 void DownedFrame() {
     if (!g_on) return;
     ++g_frame;
+    StruggleOrbsFrame();
     CopyHoldFrame();
     if (!g_bossTimer) BossFightFrame();
     if (g_frame % 600 == 0 && g_downs)
@@ -873,6 +930,7 @@ void DownedFrame() {
         // The Drive Form ended: the game made a new normal Sora the player. The down continues on it.
         if (g_formEnding && ReadExe<std::uint8_t>(game::kInField) && Sora() && Sora() != g_actor) {
             g_formEnding = false;
+            g_starsOn = false;
             g_actor = Sora();
             g_actorHeld = live::TakeActor(g_actor);
             g_rescueMotions = PuppetHasMotion(g_actor, kMotionLying) && PuppetHasMotion(g_actor, kMotionRescueGetUp);

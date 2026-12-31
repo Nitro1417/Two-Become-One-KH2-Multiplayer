@@ -125,7 +125,7 @@ struct PingPacket {
 };
 std::uint32_t g_featureBits = 0;
 std::uint32_t g_peerFeatureBits = 0xFFFFFFFF;  // unknown until the first announcement
-constexpr std::uint16_t kVersion = 20;  // v20: our game's run (g_run); v19: over UDP every packet is signed (link_key.hpp); v18: a hit names the friend's last RC press run before it; v17: our Sora's action id; v16: our Drive gauge; v15: our ride relative to our Sora; v14: our Sora's motion variant; v13: our turn mode and angles; v12: our MP; v11: our held buttons; v10: our held Sora's 1/113 answer; v9: our held Sora's movement; v8: the gauge's hit events; v7: the motion's blend; v2: build id + sender clock; v3: room programs; v4: body + form; v5: reliable; v6: ordered streams
+constexpr std::uint16_t kVersion = 21;  // v21: our EXP; v20: our game's run (g_run); v19: over UDP every packet is signed (link_key.hpp); v18: a hit names the friend's last RC press run before it; v17: our Sora's action id; v16: our Drive gauge; v15: our ride relative to our Sora; v14: our Sora's motion variant; v13: our turn mode and angles; v12: our MP; v11: our held buttons; v10: our held Sora's 1/113 answer; v9: our held Sora's movement; v8: the gauge's hit events; v7: the motion's blend; v2: build id + sender clock; v3: room programs; v4: body + form; v5: reliable; v6: ordered streams
 
 // Both PCs must run the same DLL; packets from another build are ignored.
 // Fallback only: the compile time changes only when this file is recompiled (TODO 8.6).
@@ -187,6 +187,7 @@ struct AvatarPacket {
     float motionTime;
     std::int32_t hp, maxHp;
     std::int32_t mp, maxMp;     // our Sora's MP (its sheet +0x180 / +0x184, F38)
+    std::int32_t exp;           // our EXP (save + 0x36E0), for the other game's Status screen (status_peer.cpp)
     std::uint16_t programs[3];  // the room's loaded map/btl/evt programs (event and boss versions of a room differ)
     std::uint16_t body;         // object id of our player body (0x54 Sora, 0x602 the die; stand_in.cpp)
     std::uint8_t form;          // the form byte game::kFormByte (Drive Forms; stays 0 for the die)
@@ -512,6 +513,7 @@ bool Capture(AvatarPacket& p) {
         p.maxHp = ReadAt<std::int32_t>(exe + game::kSoraSlot + 4);
         p.mp = ReadAt<std::int32_t>(exe + game::kSoraSlot + 0x180);
         p.maxMp = ReadAt<std::int32_t>(exe + game::kSoraSlot + 0x184);
+        p.exp = ReadAt<std::int32_t>(exe + game::kExp);
         // Before the actor check: the other game's cutscene twin takes our form at its scene's start (TODO 5.35), and a
         // scene can start while our Sora isn't the list head.
         p.form = ReadAt<std::uint8_t>(exe + game::kFormByte);
@@ -1163,6 +1165,8 @@ void DrainReceive() {
             PeerSoraOnPacket(buf, n);
         } else if (magic == 0x6532484B) {  // "KH2e": Donald's and Goofy's shared gear (gear_share.cpp)
             GearShareOnPacket(buf, n);
+        } else if (magic == 0x6C32484B) {  // "KH2l": the host's companion levels (gear_share.cpp)
+            GearShareOnLevelPacket(buf, n);
         } else if (magic == kPingMagic && n == sizeof(PingPacket)) {
             PingPacket q;
             std::memcpy(&q, buf, sizeof(q));
@@ -1635,6 +1639,7 @@ bool AvatarLinkPeerLast(PeerPose& out) {
                    (p.flags & kOtherBank) != 0, (p.flags & kGettingUp) != 0, p.maxHp, p.body, p.form,
                    (p.flags & kCaptured) != 0, p.motionTime, p.motionBlend, p.hudHit,
                    p.mp, p.maxMp};
+    out.exp = p.exp;
     out.motionVariant = p.motionVariant;
     out.action = p.action;
     out.ride = p.ride;

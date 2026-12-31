@@ -8,6 +8,8 @@ namespace kh2coop {
 void StorySyncInit(bool host);                   // from AvatarLinkInit, once the role is known
 // One `item` into our bag through the game's own item add (exe+0x3C3F00, L2315); false when it can't (99 already).
 bool StorySyncAddToBag(std::uint32_t item);
+bool StorySyncShowItem(std::uint16_t item);      // its box in the game's item window
+void StorySyncInfoLine(const char* line);        // one line (ASCII, 63 at most) in the information bar
 void StorySyncFrame();                           // from OnFrame (game thread)
 void StorySyncOnPacket(const char* buf, int n);  // a "KH2U" packet: the host's block, or a chest the friend opened
 void StorySyncDebugChest(int bit);  // test command 'chest' (friend): open that chest through the game's chest take; -n: n item boxes only

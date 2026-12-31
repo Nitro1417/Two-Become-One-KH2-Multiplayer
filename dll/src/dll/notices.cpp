@@ -3,6 +3,8 @@
 // Each player's display name (PLAYER_NAME in kh2coop_player.ini, set in the launcher) goes to the other game every 5 s
 // ("KH2i"). The game's own INFORMATION bar says when the other player joined (first in play), left (link lost) and went
 // down. With no name set, the character's name: the host is Sora, the friend Roxas.
+// Scenes, menus and loads hold the notices back, so one that is no longer true by then is dropped, not shown late (a
+// play session 2026-12-31: "left the game" and "is back!" came 4 minutes after a 46 s drop, once the scenes were over).
 
 #include "notices.hpp"
 
@@ -41,8 +43,15 @@ bool g_on = false, g_host = false, g_joined = false, g_peerDown = false, g_wasHe
 char g_ours[kNameMax + 1] = {}, g_peer[kNameMax + 1] = {};
 bool g_nameKnown = false;
 ULONGLONG g_sentAt = 0, g_shownAt = 0, g_seenAt = 0;
-char g_queue[kQueue][kTextMax];
+enum Kind { kOther, kLeft, kBack, kDown };
+struct Notice {
+    char text[kTextMax];
+    Kind kind;
+    ULONGLONG until;  // not shown after this; 0 = whenever it can be
+};
+Notice g_queue[kQueue];
 int g_queued = 0;
+bool g_leftSaid = false;  // the player saw "left the game": only then "is back!" tells them something
 
 // What the game's font has (LinkMenuEncode); anything else is left out. No spaces at the ends.
 void Clean(const char* in, char* out) {
@@ -57,15 +66,47 @@ void Clean(const char* in, char* out) {
     out[n] = 0;
 }
 
-void Queue(const char* what) {
+void Remove(int i) {
+    std::memmove(&g_queue[i], &g_queue[i + 1], sizeof(g_queue[0]) * (kQueue - 1 - i));
+    --g_queued;
+}
+
+void Add(const char* text, Kind kind, ULONGLONG maxAgeMs) {
+    if (!g_infoBar) return;
+    if (g_queued == kQueue) Remove(0);  // full: the oldest goes
+    Notice& n = g_queue[g_queued++];
+    std::snprintf(n.text, sizeof(n.text), "%s", text);
+    n.kind = kind;
+    n.until = maxAgeMs ? GetTickCount64() + maxAgeMs : 0;
+}
+
+// Takes the waiting notices of this kind back. True = there was one.
+bool Drop(Kind kind) {
+    bool any = false;
+    for (int i = g_queued - 1; i >= 0; --i)
+        if (g_queue[i].kind == kind) {
+            Log("notices: dropped, no longer true: %s", g_queue[i].text);
+            Remove(i);
+            any = true;
+        }
+    return any;
+}
+
+void Queue(const char* what, Kind kind) {
     char text[kTextMax];
     std::snprintf(text, sizeof(text), "%s %s", NoticePeerName(), what);
-    NoticeSay(text);
+    Add(text, kind, 0);
 }
 
 void Watch(ULONGLONG now) {
     if (LinkLost()) {
-        if (g_joined) Queue("left the game.");
+        if (g_joined) {
+            Drop(kDown);
+            if (!Drop(kBack)) {  // else the last one they saw is "left the game" already
+                g_leftSaid = false;
+                Queue("left the game.", kLeft);
+            }
+        }
         g_joined = g_peerDown = false;
         g_seenAt = 0;
         return;
@@ -76,11 +117,14 @@ void Watch(ULONGLONG now) {
         if (!g_seenAt) g_seenAt = now;
         if (!g_nameKnown && now - g_seenAt < kNameWaitMs) return;
         g_joined = true;
-        Queue(g_wasHere ? "is back!" : "joined the game!");
+        Drop(kLeft);
+        if (!g_wasHere) Queue("joined the game!", kOther);
+        else if (g_leftSaid) Queue("is back!", kBack);
         g_wasHere = true;
     }
     const bool here = p.world == ReadExe<std::uint8_t>(game::kNow) && p.room == ReadExe<std::uint8_t>(game::kNow + 1);
-    if (p.downed && !g_peerDown && here) Queue(DownedBossFight() ? "is down! Heal them to get them up." : "is down!");
+    if (p.downed && !g_peerDown && here) Queue(DownedBossFight() ? "is down! Heal them to get them up." : "is down!", kDown);
+    if (!p.downed && g_peerDown) Drop(kDown);
     g_peerDown = p.downed;
 }
 
@@ -90,14 +134,7 @@ bool NoticesShown() { return g_on && g_infoBar; }
 
 const char* NoticePeerName() { return g_peer[0] ? g_peer : g_host ? "Roxas" : "Sora"; }
 
-void NoticeSay(const char* text) {
-    if (!g_infoBar) return;
-    if (g_queued == kQueue) {  // full: the oldest goes
-        std::memmove(g_queue[0], g_queue[1], sizeof(g_queue[0]) * (kQueue - 1));
-        --g_queued;
-    }
-    std::snprintf(g_queue[g_queued++], kTextMax, "%s", text);
-}
+void NoticeSay(const char* text, unsigned long long maxAgeMs) { Add(text, kOther, maxAgeMs); }
 
 void NoticesInit(bool host) {
     g_host = host;
@@ -132,18 +169,21 @@ void NoticesFrame() {
             AvatarLinkSendRaw(&p, sizeof(p));
         }
         Watch(now);
+        for (int i = g_queued - 1; i >= 0; --i)
+            if (g_queue[i].until && now > g_queue[i].until) Remove(i);
         const bool field = ReadExe<std::uint8_t>(game::kInField) != 0 && ReadExe<std::uint8_t>(game::kNow) < 0x13 &&
                            ReadExe<std::int32_t>(game::kSceneState) != 3 && ReadExe<std::uint8_t>(game::kOpenMenu) == 0xFF;
         static int fieldFrames = 0;  // the bar isn't built yet in a loaded room's first frames
         fieldFrames = field ? fieldFrames + 1 : 0;
         if (!g_queued || fieldFrames < 30 || now - g_shownAt < kShowMs) return;
         static std::uint8_t line[kTextMax + 1];  // the bar keeps reading it
-        LinkMenuEncode(g_queue[0], line, sizeof(line));
+        LinkMenuEncode(g_queue[0].text, line, sizeof(line));
         g_infoBar(line);
         g_shownAt = now;
-        Log("notices: shown: %s", g_queue[0]);
-        std::memmove(g_queue[0], g_queue[1], sizeof(g_queue[0]) * (kQueue - 1));
-        --g_queued;
+        if (g_queue[0].kind == kLeft) g_leftSaid = true;
+        if (g_queue[0].kind == kBack) g_leftSaid = false;
+        Log("notices: shown: %s", g_queue[0].text);
+        Remove(0);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         static int logged = 0;
         if (logged++ < 5) Log("notices: exception in the frame update");

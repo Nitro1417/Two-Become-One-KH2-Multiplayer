@@ -55,6 +55,16 @@ namespace kh2coop {
 namespace {
 
 constexpr std::uintptr_t kStartCutscene = 0x2CC4B0;  // (script, ...) -> u64
+// Scenes that stay as the game made them: no other player in them.
+constexpr const char* kNoTwinScenes[] = {
+    "tt_event_618",  // the prologue's last scene, 02/17 (your word 2026-12-31): Roxas is meant to be alone there
+};
+bool NoTwinScene(const char* scene) {
+    for (const char* n : kNoTwinScenes)
+        if (std::strncmp(scene, n, 20) == 0) return true;
+    return false;
+}
+
 constexpr std::uint8_t kStartCutsceneBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
                                                 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57};
 constexpr std::uintptr_t kPlayAnimation = 0x2D2160;  // (command) SeqPlayAnimation; creates the actor on first use
@@ -491,7 +501,7 @@ bool ReadPlay(const char* text, PlayLine& l) {
               std::strncmp(l.path, "anm_", 4) == 0 && slash && slash > l.path + 4 && slash[1] && !std::strchr(slash + 1, '/');
     for (float v : {l.side, l.forward, l.turn, l.side0, l.forward0}) ok = ok && std::isfinite(v) && std::fabs(v) <= 5000.0f;
     for (const PlayLine& o : g_plays)
-        ok = ok && (std::strcmp(o.scene, l.scene) != 0 || o.closeUp != l.closeUp || l.from >= o.to || o.from >= l.to);
+        ok = ok && (o.closeUp != l.closeUp || l.from >= o.to || o.from >= l.to || std::strcmp(o.scene, l.scene) != 0);
     return ok;
 }
 
@@ -505,6 +515,12 @@ void LoadMoves() {
         DWORD len = GetModuleFileNameA(self, path, MAX_PATH);
         char* slash = len && len < MAX_PATH ? std::strrchr(path, '\\') : nullptr;
         if (!slash || strcpy_s(slash + 1, MAX_PATH - (slash + 1 - path), "cutscene_moves.txt") != 0) return;
+    }
+    static FILETIME s_read = {};  // thousands of lines since every scene has standing ones: read again only when it changed
+    WIN32_FILE_ATTRIBUTE_DATA now = {};
+    if (GetFileAttributesExA(path, GetFileExInfoStandard, &now)) {
+        if (s_read.dwLowDateTime && CompareFileTime(&s_read, &now.ftLastWriteTime) == 0) return;
+        s_read = now.ftLastWriteTime;
     }
     std::vector<Move> moves;
     g_plays.clear();
@@ -616,13 +632,13 @@ void PlaceCommand(std::uint8_t* cmd, Placed& p) {
 // known, the same as ours, or no such object.
 std::uint32_t PeerBladeObject() {
     std::uint16_t item = PeerSoraKeyblade(), ours = 0;
-    if (!item || !ReadAny(ExeBase() + game::kSoraRecord, &ours) || item == ours) return 0;
+    if (!item || !ReadAny(ExeBase() + game::kSoraRecord, &ours)) return 0;
     auto entryOf = reinterpret_cast<std::uintptr_t(__fastcall*)(std::uint32_t)>(ExeBase() + game::kObjectEntry);
     std::uintptr_t player = entryOf(kObjPlayer);
     std::uint8_t kind = 0;
     if (!player || !ReadAny(player + 0x4E, &kind)) return 0;
     std::uint32_t obj = CopyBladeWeaponOf(kind, item);  // checks the item: it comes from the other PC
-    if (!obj || obj > 0x7FFF || obj == CopyBladeWeaponOf(kind, ours) || !entryOf(obj)) return 0;
+    if (!obj || obj > 0x7FFF || obj == CopyBladeOurWeaponOf(kind, ours) || !entryOf(obj)) return 0;
     return obj;
 }
 
@@ -1137,7 +1153,11 @@ std::uint64_t __fastcall HookStart(std::uintptr_t script, std::uint64_t a2, std:
         g_bladeCount = 0;
         g_placed.clear();
         g_owns.clear();
-        if (script && age < kPeerFreshMs) {
+        if (script && age < kPeerFreshMs && NoTwinScene(reinterpret_cast<const char*>(script + 10))) {
+            g_twinCount = g_fxCount = 0;
+            Log("cutscene twin: scene '%.20s' left as is (the other player isn't shown in this one)",
+                reinterpret_cast<const char*>(script + 10));
+        } else if (script && age < kPeerFreshMs) {
             g_peerBlade = PeerBladeObject();
             PeerForms(static_cast<std::uintptr_t>(a2));
             LoadMoves();
@@ -1322,7 +1342,13 @@ void StartOwn(Own& o, int frame) {
         for (const Own& before : g_owns)
             if (before.twin == o.twin && before.line.to == o.line.from && before.on) o.was = OwnStand(before, 1.0f);
     }
-    const std::uintptr_t entry = OwnEntry(o);
+    std::uintptr_t entry = OwnEntry(o);
+    // Two Become One: a reaction whose file isn't in (the table full, or no block to load it): the animation of the line
+    // before or after it, he stands on, rather than doing what Sora does.
+    for (const Own& other : g_owns)
+        if (!entry && other.twin == o.twin && other.line.path[0] && std::strcmp(other.line.path, o.line.path) != 0 &&
+            (other.line.to == o.line.from || other.line.from == o.line.to) && (entry = OwnEntry(other)) != 0)
+            Log("cutscene animation: scene frame %d: %s isn't loaded: %s instead", frame, o.line.path, other.line.path);
     o.on = entry && StayInPlace(ReadAt<std::uintptr_t>(entry + 0x18)) && StartEntry(o.twin, entry, o.blend, 0.0f, 0);
     o.state = o.on ? Own::kPlays : Own::kMirrors;
     Log("cutscene animation: scene frame %d: %s on twin %d %s", frame, o.line.path, o.twin, o.on ? "starts" : "isn't loaded: Sora's instead");

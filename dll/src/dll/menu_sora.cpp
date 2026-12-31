@@ -190,29 +190,13 @@ void BuildOurs() {
     const std::uintptr_t list = At<std::uintptr_t>(game::kPartyList), gameRoot = At<std::uintptr_t>(kBoxRoot),
                          gameBoxes = At<std::uintptr_t>(kBoxes);
     std::int32_t count = 0;
-    const char* why = !AvatarLinkPeerLast(peer)                              ? "the other player hasn't joined"
-                      : !name                                                ? "no name text"
-                      : !list || !ReadAny(list, &count) || count < 1 || count > 4 ? "no party list"
-                      : !gameRoot || !gameBoxes                              ? "no box set of the game's"
-                      : !CopySheetSnapshot(g_sheet, sizeof(g_sheet))         ? "no sheet of the copy's yet"
-                      : OursListed()                                         ? "ours still in the sprite list"
-                                                                             : nullptr;
-    if (!why) {
-        if (peer.maxHp > 0) {
-            std::int32_t hp = Clamp(peer.hp, peer.maxHp);
-            std::memcpy(g_sheet + 0, &hp, 4);
-            std::memcpy(g_sheet + 4, &peer.maxHp, 4);
-        }
-        if (peer.maxMp > 0) {
-            std::int32_t mp = Clamp(peer.mp, peer.maxMp);
-            std::memcpy(g_sheet + game::kSheetMp, &mp, 4);
-            std::memcpy(g_sheet + game::kSheetMaxMp, &peer.maxMp, 4);
-        }
-        std::int32_t maxHp = 0, maxMp = 0;
-        std::memcpy(&maxHp, g_sheet + 4, 4);
-        std::memcpy(&maxMp, g_sheet + game::kSheetMaxMp, 4);
-        if (maxHp < 1 || maxMp < 1) why = "no max HP or MP (the box divides by them)";
-    }
+    const char* why = MenuSoraPeerSheet(g_sheet, sizeof(g_sheet), peer);
+    if (!why)
+        why = !name                                                              ? "no name text"
+              : !list || !ReadAny(list, &count) || count < 1 || count > 4 ? "no party list"
+              : !gameRoot || !gameBoxes                                          ? "no box set of the game's"
+              : OursListed()                                                     ? "ours still in the sprite list"
+                                                                                 : nullptr;
     if (why) {
         Skip(why);
         StopOurs();
@@ -419,6 +403,25 @@ void __fastcall HookCreate(std::uintptr_t obj, int slot, std::uint64_t object, s
 }
 
 }  // namespace
+
+const char* MenuSoraPeerSheet(std::uint8_t* out, std::size_t size, PeerPose& peer) {
+    if (!AvatarLinkPeerLast(peer)) return "the other player hasn't joined";
+    if (!CopySheetSnapshot(out, size)) return "no sheet of the copy's yet";
+    if (peer.maxHp > 0) {
+        const std::int32_t hp = Clamp(peer.hp, peer.maxHp);
+        std::memcpy(out + 0, &hp, 4);
+        std::memcpy(out + 4, &peer.maxHp, 4);
+    }
+    if (peer.maxMp > 0) {
+        const std::int32_t mp = Clamp(peer.mp, peer.maxMp);
+        std::memcpy(out + game::kSheetMp, &mp, 4);
+        std::memcpy(out + game::kSheetMaxMp, &peer.maxMp, 4);
+    }
+    std::int32_t maxHp = 0, maxMp = 0;
+    std::memcpy(&maxHp, out + 4, 4);
+    std::memcpy(&maxMp, out + game::kSheetMaxMp, 4);
+    return maxHp < 1 || maxMp < 1 ? "no max HP or MP (the box divides by them)" : nullptr;
+}
 
 void MenuSoraInit() {
     if (EnvInt("KH2COOP_MENU_SORA", 1) == 0) {

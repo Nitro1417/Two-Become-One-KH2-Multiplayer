@@ -68,7 +68,10 @@
 #include "downed.hpp"
 #include "fx_pool.hpp"
 #include "pause_sync.hpp"
+#include "screen_text.hpp"
 #include "wait_screen.hpp"
+#include "map_marker.hpp"
+#include "menu_tag.hpp"
 #include "sound_guard.hpp"
 #include "watch.hpp"
 #include "party_hud.hpp"
@@ -1010,7 +1013,10 @@ extern "C" __declspec(dllexport) void OnInit(const wchar_t* modFolder) {
     CoopSaveInit();
     TitleMenuInit();  // after CoopSaveInit: LOAD (CO-OP) opens the co-op save file
     DiagHudInit();
+    ScreenTextInit();
     WaitScreenInit();
+    MenuTagInit();
+    MapMarkerInit();
     AutoLimitInit();
     CrowdSyncInit();
 }
@@ -1062,6 +1068,7 @@ extern "C" __declspec(dllexport) void OnFrame() {
     AchievementsFrame();
     DiagHudFrame();
     WaitScreenFrame();
+    MenuTagFrame();
     SoundGuardFrame();
     SafeReadFrame();  // after PuppetFrame's KeepCrashLoggerFirst: the rescue stays in front of the logger
     if (g_inputDebug) {

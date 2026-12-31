@@ -33,6 +33,7 @@
 #include "avatar_link.hpp"
 #include "common.hpp"
 #include "game.hpp"
+#include "gear_share.hpp"
 #include "peer_sora.hpp"
 #include "puppet.hpp"
 #include "watch.hpp"
@@ -251,7 +252,9 @@ int __fastcall HookLevelUp(int exp) {
     // The EXP still needed for the next level: the kill grant (exe+0x410AF0) draws it in the HUD's 7 digits. Returned
     // as nothing, the swap case left a pointer's low half there: an eighth digit, the host's crash at exe+0x192E12
     // (TODO 1.281).
+    GearShareLevelUp(true);
     int next = g_realLevelUp(exp);
+    GearShareLevelUp(false);
     if (swap && *player == sora) *player = was;
     return next;
 }

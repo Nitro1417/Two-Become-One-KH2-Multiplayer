@@ -6,7 +6,10 @@
 // The save in memory (exe+0x9A98B0, "KH2J") holds the story in these areas (VERIFIED_OFFSETS section 3 and L133):
 //   +0x10..0x1C90   each room's programs (map, btl, evt), which the room load picks from
 //   +0x1C90..0x1EF0 story flags, 0x20 bytes per world
-//   +0x1EF0..0x1FD0 bits and u16 pairs the flags' scripts write (00progress.bin ops 2-5)
+//   +0x1EF0..0x2140 bits and u16 pairs the flags' scripts write (00progress.bin ops 2-5). The pairs (+0x1EF8 + 4n) are
+//                   the 'you can't go this way yet' messages, one per room of the exit list (*exe+0x2AE5AB8, 146 of
+//                   them). Up to 0x1FD0 only the first 54 were copied: two PCs 2026-12-30, the friend walked into the
+//                   tunnel 02/24 (0x86) the host was kept out of, and was kept out of 02/08 (0x87) by an old one
 //   +0x22F8..0x2390 rooms visited, 8 bytes per world
 //   +0x2390..0x23AC bits of ops 8/9
 //   +0x23AC..0x23E0 chests opened, one bit each
@@ -22,7 +25,7 @@
 // Left out: the room puzzles' save flags +0x2400 (TODO 5.32), and everything per player (characters, items, munny, EXP).
 // Here:
 //   host:   while in a room or in a load up to 30 s after one, compares these areas with what it sent last, every 10
-//           frames. On a change it sends the whole block (8895 bytes) in 9 parts of up to 1024
+//           frames. On a change it sends the whole block (9339 bytes) in 10 parts of up to 1024
 //           ("KH2U", one generation number for the block), and again every 3 s, as Steam may drop a part.
 //   friend: keeps the last complete block. Just before each of our room loads (CommitLocation, exe+0x152BE0, which
 //           every load path calls and which reads the programs from +0x10) it writes the block over our save's
@@ -80,15 +83,18 @@
 #include "game.hpp"
 #include "game_over.hpp"
 #include "gummi_menu.hpp"
+#include "late_rewards.hpp"
 #include "link_menu.hpp"
+#include "link_watch.hpp"
 #include "liveness.hpp"
+#include "puppet.hpp"
 #include "scene_sync.hpp"
 
 namespace kh2coop {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x5532484B;  // "KH2U"
-constexpr std::uint16_t kVersion = 1;
+constexpr std::uint16_t kVersion = 4;  // 2: all the exits' messages; 3: the boss bonuses had; 4: the worlds' parties
 constexpr std::uintptr_t kCommitLocation = 0x152BE0;
 constexpr std::uint8_t kCommitLocationBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x56, 0x44,
                                                  0x0F, 0xB6, 0x11, 0x4C, 0x8B, 0xC1};
@@ -144,7 +150,7 @@ struct Area {
     const char* name;
 };
 constexpr Area kAreas[] = {
-    {0x10, 0x1C80, "room programs"},     {0x1C90, 0x260, "story flags"},  {0x1EF0, 0xE0, "script bits and pairs"},
+    {0x10, 0x1C80, "room programs"},     {0x1C90, 0x260, "story flags"},  {0x1EF0, 0x250, "script bits and pairs"},
     {0x22F8, 0x98, "rooms visited"},     {0x2390, 0x1C, "script bits"},   {0x23AC, 0x34, "chests"},
     {0x23EC, 0x13, "world bytes"},       {0x3FEC, 0x4C, "world records"}, {0x3724, 4, "battle levels"},
     {0x24A0, 0x50, "puzzle pieces"},     {0x4038, 0x164, "world flags"},
@@ -164,7 +170,10 @@ constexpr std::uint32_t AreasSize() {
     return n;
 }
 constexpr std::uint32_t kGummiInBlock = AreasSize();  // the Gummi marks, after the areas
-constexpr std::uint32_t kBlockSize = kGummiInBlock + kGummiRecords;
+constexpr std::uint32_t kBonusInBlock = kGummiInBlock + kGummiRecords;  // the boss bonuses had (late_rewards.cpp)
+constexpr std::uint32_t kPartyInBlock = kBonusInBlock + kBonusBytes;  // each world's party (PartyRows)
+constexpr std::uint32_t kPartyOffset = 0x3534, kPartyWorlds = 19, kPartySize = 4 * kPartyWorlds;
+constexpr std::uint32_t kBlockSize = kPartyInBlock + kPartySize;
 constexpr std::uint32_t kPartSize = 1024;
 constexpr std::uint32_t kParts = (kBlockSize + kPartSize - 1) / kPartSize;
 static_assert(kParts <= 32, "one bit per part");
@@ -214,6 +223,7 @@ struct PiecesPacket {  // kind 3: the friend's Puzzle Pieces, and its chests and
     std::uint8_t bits[kPiecesSize];
     std::uint8_t chests[kChestsSize];
     std::uint8_t gummi;  // a Gummi mission our game cleared: its record + 1, 0 = none
+    std::uint8_t bonus[kBonusBytes];  // boss bonuses our save got since it was loaded
 };
 struct Packet {
     Header h;
@@ -340,6 +350,24 @@ void Gather(std::uint8_t* out) {
         at += a.size;
     }
     GummiMenuMarks(out + kGummiInBlock);
+    LateRewardsBonusBits(out + kBonusInBlock);
+    std::memcpy(out + kPartyInBlock, reinterpret_cast<const void*>(Save() + kPartyOffset), kPartySize);
+}
+
+// Friend, before a room load: a world our save has nobody in yet, because its first visit was the host's, gets the host's
+// party there: Donald, Goofy and the world's own ally. A party we already have is ours: its swaps go the game's way
+// (companion_sync.cpp). Rows: save+0x3534 + 4 * world, u8 {player, first, second, benched}, 0x12 nobody, 0 a player.
+void PartyRows() {
+    constexpr std::uint8_t kNobody = 0x12;
+    for (std::uint32_t w = 0; w < kPartyWorlds; ++w) {
+        auto* row = reinterpret_cast<std::uint8_t*>(Save() + kPartyOffset + 4 * w);
+        const std::uint8_t* host = g_hostBlock + kPartyInBlock + 4 * w;
+        if (row[1] != kNobody || row[2] != kNobody || row[3] != kNobody) continue;
+        if (!host[1] || !host[2] || !host[3] || (host[1] == kNobody && host[2] == kNobody && host[3] == kNobody)) continue;
+        std::memcpy(row + 1, host + 1, 3);
+        Log("story sync: nobody was with us in world 0x%02X yet: the host's party there is ours (%02X %02X %02X)", w, row[1],
+            row[2], row[3]);
+    }
 }
 
 // Bytes that differ between two blocks, per area; returns the total.
@@ -428,6 +456,7 @@ void TakeFriendPieces() {
         g_lateAny |= g_late[i] != 0;
     }
     GiveLate();
+    LateRewardsBonuses(g_friendPieces.bonus);
 }
 
 void HostFrame() {
@@ -900,7 +929,11 @@ void SharePieces() {
         ours[i] |= host[i];
     }
     if (added) Log("story sync: %d puzzle piece(s) of the host's added to our save", added);
-    PiecesPacket p {kMagic, kVersion, AvatarLinkBuild(), 3, g_hostGeneration, {}, {}, 0};
+    PiecesPacket p {kMagic, kVersion, AvatarLinkBuild(), 3, g_hostGeneration, {}, {}, 0, {}};
+    LateRewardsBonuses(g_hostBlock + kBonusInBlock);
+    LateRewardsOwnBonuses(p.bonus);
+    int bonuses = 0;
+    for (int i = 0; i < kBonusBytes; ++i) bonuses += Bits(p.bonus[i] & ~g_hostBlock[kBonusInBlock + i] & 0xFFu);
     const int chests = ChestsAhead(p.chests);
     std::memcpy(p.bits, ours, kPiecesSize);
     for (std::uint32_t i = 0; i < kPiecesSize; ++i) lacks += Bits(p.bits[i] & ~host[i] & 0xFFu);
@@ -913,7 +946,7 @@ void SharePieces() {
             p.gummi = static_cast<std::uint8_t>(i + 1);
         }
     }
-    if (lacks || chests || p.gummi) AvatarLinkSendRaw(&p, sizeof(p));
+    if (lacks || chests || p.gummi || bonuses) AvatarLinkSendRaw(&p, sizeof(p));
     if (chests != lastChests)
         Log(chests ? "story sync: the host lacks %d chest(s) we opened: sent until its block has them"
                    : "story sync: the host has all our chests (%d missing)", chests);
@@ -991,7 +1024,9 @@ void CheckSave() {
 }
 
 std::uint32_t __fastcall HookChestTake(std::uintptr_t row) {
+    const bool twice = LateRewardsTaken(row);
     std::uint32_t result = g_chestTake(row);
+    if (twice) LateRewardsTakeBack(row);
     if (g_on && !g_host && CoopActive()) {
         __try {
             std::uint16_t bit = ReadAt<std::uint16_t>(row + 0xA);
@@ -1057,7 +1092,11 @@ void __fastcall HookCommitLocation(void* packet) {
         __try {
             if (g_leftToLoad) g_flagsSeenValid = false;  // another save: its flags aren't our game's progress
             NoteGains();
-            if (g_leftToLoad || SavePutBack()) DropChests();  // before OweLate below
+            if (g_leftToLoad || SavePutBack()) {  // before OweLate below
+                DropChests();
+                LateRewardsSaveBack(g_leftToLoad || !ContinueLoad(packet));
+            }
+            LateRewardsRoomLoad();
             g_leftToLoad = false;
             if (g_accepted) {
                 const std::uint8_t* now = reinterpret_cast<const std::uint8_t*>(Save() + kFlagsOffset);
@@ -1122,6 +1161,8 @@ void __fastcall HookCommitLocation(void* packet) {
                 for (int i = 0; i < g_mineCount; ++i) MarkChest(g_mine[i].bit);  // not in the host's block yet
                 ShutUngiven();
                 std::memcpy(g_flagsSeen, reinterpret_cast<const void*>(Save() + kFlagsOffset), kFlagsSize);
+                LateRewardsFlags(ours + InBlock(kFlagsOffset), g_flagsSeen, kFlagsSize);
+                PartyRows();
                 g_gainedAt = 0;  // the host's flags, not our game's
                 ++g_copies;
                 if (g_accepted) Log("story sync: Continue Playing: the host's story is ours now");
@@ -1206,6 +1247,27 @@ std::uint32_t SaveOffsetOf(std::uint32_t i) {
     return 0;
 }
 
+// Friend: the exits' messages follow the host's in the room too, not only at a load: the story step that opens or shuts one
+// often runs in the room one is in, and the game reads them only as one walks into an exit. Our own game's fresh ones stay.
+constexpr std::uint32_t kExitsOffset = 0x1EF8, kExitsSize = 146 * 4;
+void ExitsFrame() {
+    if (!g_baseValid || !g_haveHost || GetTickCount64() - g_hostAt >= kFreshMs || !g_copies || !g_checkedSinceLoad ||
+        g_differs || g_accepted || g_aheadSince || GainedAhead())
+        return;
+    const std::uint32_t first = InBlock(0x1EF0) + (kExitsOffset - 0x1EF0);
+    int changed = 0;
+    for (std::uint32_t k = 0; k < kExitsSize; ++k) {
+        auto* b = reinterpret_cast<std::uint8_t*>(Save() + kExitsOffset + k);
+        const std::uint32_t i = first + k;
+        if (g_pend[i] || *b != g_base[i] || *b == g_hostBlock[i]) continue;
+        *b = g_base[i] = g_hostBlock[i];
+        ++changed;
+    }
+    static int logged = 0;
+    if (changed && logged++ < 60)
+        Log("story sync (free): the exits' 'not this way yet' messages are the host's now (%d bytes)", changed);
+}
+
 void PutBackPending() {
     int n = 0;
     for (std::uint32_t i = 0; i < kGummiInBlock; ++i) {
@@ -1223,6 +1285,22 @@ void FreeStoryLeave() {
     g_baseValid = false;
     std::memset(g_pend, 0, sizeof(g_pend));
     g_pendCount = 0;
+}
+
+// Friend: a scene writes its story as it starts, and a room load picks its programs from the save. A host that walked into the
+// room just behind us had our story by then and got the room as it is after the scene (a play session 2026-12-31: 02/16, our
+// story went out 0.3 s before the host's load; it never saw scene 616). So while our scene plays, our story waits until the
+// host has been in this room for a second or the scene is over. Not once our flags alone would open the 'different save' screen.
+bool HoldForHostsLoad(std::uint64_t lastFresh) {
+    static std::uint64_t hereSince = 0;
+    const std::uintptr_t at = ExeBase() + game::kNow;
+    PeerPose p;
+    if (!AvatarLinkPeerNow(p) || p.world != ReadAt<std::uint8_t>(at) || p.room != ReadAt<std::uint8_t>(at + 1)) hereSince = 0;
+    else if (!hereSince) hereSince = g_frame;
+    if (LinkLost() || (hereSince && g_frame - hereSince >= 60)) return false;
+    // The first half second counts as the scene's too: its state may come a few frames after its story.
+    if (ReadAt<std::int32_t>(ExeBase() + game::kSceneState) != 3 && g_frame - lastFresh >= 30) return false;
+    return CompareFlags().ours <= kExtraFlags;
 }
 
 // Friend: our game's own story changes since the last copy, sent until the host's block has them.
@@ -1245,6 +1323,10 @@ void FriendDeltaFrame() {
         }
         g_base[i] = now[i];
     }
+    static std::uint64_t lastFresh = 0;
+    static bool held = false;
+    if (fresh) lastFresh = g_frame;
+    const bool hold = HoldForHostsLoad(lastFresh), letGo = held && !hold;
     int count = 0;
     DeltaPacket p {};
     for (std::uint32_t i = 0; i < kGummiInBlock; ++i) {
@@ -1254,6 +1336,7 @@ void FriendDeltaFrame() {
             continue;
         }
         ++count;
+        if (hold) g_pendFrame[i] = g_frame;  // its time to be sent starts when the hold ends
         if (p.count < kDeltaMax) p.e[p.count++] = {static_cast<std::uint16_t>(i), g_pendVal[i]};
     }
     if (fresh) {
@@ -1261,10 +1344,18 @@ void FriendDeltaFrame() {
         Log("story sync (free): our own story moved on in %02X/%02X (%d new byte(s), %d waiting for the host)",
             ReadAt<std::uint8_t>(at), ReadAt<std::uint8_t>(at + 1), fresh, count);
     }
+    held = hold && count;
+    if (held) {
+        static int logged = 0;
+        if (fresh && logged++ < 60)
+            Log("story sync (free): our story waits: a scene plays here and the host may be walking in behind us");
+        g_pendCount = 0;
+        return;
+    }
     if (count && g_pendCount == 0) Log("story sync (free): sending our story to the host");
     if (!count && g_pendCount) Log("story sync (free): the host's save has all of our story");
     g_pendCount = count;
-    if (p.count && (fresh || g_frame % kDeltaSendFrames == 0)) {
+    if (p.count && (fresh || letGo || g_frame % kDeltaSendFrames == 0)) {
         p.magic = kMagic;
         p.version = kVersion;
         p.build = AvatarLinkBuild();
@@ -1282,6 +1373,8 @@ void OnDeltaPacket(const char* buf, int n) {
         n != static_cast<int>(offsetof(DeltaPacket, e) + p.count * 3) || !InRoom())
         return;
     int took = 0, kept = 0;
+    static std::uint8_t before[kFlagsSize];
+    std::memcpy(before, reinterpret_cast<const void*>(Save() + kFlagsOffset), kFlagsSize);
     for (int k = 0; k < p.count; ++k) {
         const std::uint32_t i = p.e[k].at;
         const std::uint32_t off = i < kGummiInBlock ? SaveOffsetOf(i) : 0;
@@ -1295,6 +1388,7 @@ void OnDeltaPacket(const char* buf, int n) {
         *b = p.e[k].value;
         ++took;
     }
+    if (took) LateRewardsFlags(before, reinterpret_cast<const std::uint8_t*>(Save() + kFlagsOffset), kFlagsSize);
     static int logged = 0;
     if ((took || kept) && logged++ < 200)
         Log("story sync (free): %d byte(s) of the friend's story written into our save%s", took,
@@ -1304,6 +1398,13 @@ void OnDeltaPacket(const char* buf, int n) {
 }  // namespace
 
 bool StorySyncAddToBag(std::uint32_t item) { return g_itemAdd && g_itemAdd(item, kToBag, 0); }
+bool StorySyncShowItem(std::uint16_t item) { return ShowItem(item); }
+void StorySyncInfoLine(const char* line) {
+    static std::uint8_t text[96];
+    if (!g_infoBar) return;
+    LinkMenuEncode(line, text, sizeof(text));
+    g_infoBar(text);
+}
 
 void StorySyncInit(bool host) {
     g_host = host;
@@ -1351,7 +1452,11 @@ void StorySyncInit(bool host) {
     if (!HookFunction(kCrownUpdate, kCrownUpdateBytes, sizeof(kCrownUpdateBytes), reinterpret_cast<void*>(HookCrownUpdate),
                       reinterpret_cast<void**>(&g_crownUpdate), "puzzle crown update (story sync)"))
         Log("story sync: the puzzle crowns could not be hooked: one the other player took stays until the next room load");
+    LateRewardsInit();
     if (host) {
+        if (!HookFunction(kChestTake, kChestTakeBytes, sizeof(kChestTakeBytes), reinterpret_cast<void*>(HookChestTake),
+                          reinterpret_cast<void**>(&g_chestTake), "ChestTake (story sync)"))
+            Log("story sync: the item take could not be hooked: a story item may come twice");
         Log("story sync: on (host): our story progress (%u bytes, %u parts) is sent to the friend's game; the friend's "
             "chests are opened here too", kBlockSize, kParts);
         return;
@@ -1381,10 +1486,12 @@ void StorySyncFrame() {
             ResendMine();
             SharePieces();
             FriendDeltaFrame();
+            if (g_freeStory && g_frame % kCompareFrames == 0 && InRoom() && !g_leftToLoad) ExitsFrame();
             if (g_frame % kCompareFrames == 0 && InRoom() && !g_leftToLoad) NoteGains();
             if (g_frame % kCheckFrames == 0 && InRoom()) CheckSave();
             if (g_frame < g_noteUntil && g_frame % kNoteResendFrames == 0) SendNote();
         }
+        LateRewardsFrame(MayGive() && CoopActive());
         AskLostIcon();  // after the gives: our load is this frame's last, so it's the one the slot keeps
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         static int logged = 0;
@@ -1486,6 +1593,7 @@ void StorySyncOnLeave() {
     g_checkedSinceLoad = false;
     g_aheadSince = 0;
     g_leftToLoad = true;  // until the next room load, the next save's first
+    LateRewardsSaveBack(true);
     FreeStoryLeave();
 }
 

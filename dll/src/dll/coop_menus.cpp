@@ -7,8 +7,8 @@
 // set, munny going down with an item going up is a purchase: the item leaves our bag and goes to the other game.
 //
 // "Enemy HP" (Normal, x2, x3) is a 9th row of the Config menu (table exe+0x5BC340, 0x14 bytes a row). The host's choice
-// rules in both games and is kept in kh2coop_player.ini (ENEMY_HP). It is applied where the game makes an enemy's stats
-// (exe+0x3C2240): the function runs as usual, then its 30 HP pools are multiplied, so the limits on each hit stay those
+// rules in both games and is kept in kh2coop_player.ini (ENEMY_HP; x2 until the host picks one). It is applied where the
+// game makes an enemy's stats (exe+0x3C2240): the function runs as usual, then its 30 HP pools are multiplied, so the limits on each hit stay those
 // of the normal HP. An enemy already in the room keeps the HP it was made with.
 
 #include "coop_menus.hpp"
@@ -327,11 +327,13 @@ constexpr std::uintptr_t kRowLeas[] = {0x364971, 0x364987, 0x364FEB, 0x365001, 0
 constexpr std::uintptr_t kRowAlloc = 0x365399, kRowFill = 0x3656A2, kBuildList = 0x364A10, kConfigUpdate = 0x364D70;
 constexpr std::uint8_t kRowAllocBytes[] = {0xB9, 0x08, 0, 0, 0}, kRowFillBytes[] = {0xE8, 0x69, 0xF3, 0xFF, 0xFF};
 constexpr std::uint8_t kConfigUpdateBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57};
+constexpr std::uintptr_t kDrawRows = 0x365A20, kDrawHelp = 0x3659E0;  // what a left or right ends with (exe+0x365038)
+constexpr std::uint8_t kDrawCalls[] = {0xE8, 0xE3, 0x09, 0, 0, 0xE8, 0x9E, 0x09, 0, 0};
 constexpr std::uintptr_t kEnemyStats = 0x3C2240;
 constexpr std::uint8_t kEnemyStatsBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57};
 using PFN_Four = std::uint64_t(__fastcall*)(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
 PFN_Four g_realConfigUpdate = nullptr, g_realEnemyStats = nullptr;
-bool g_hpOn = false, g_rowOn = false;
+bool g_hpOn = false, g_rowOn = false, g_redraw = false;
 std::uint8_t g_hpChoice = 0;  // 0 Normal, 1 x2, 2 x3: the host's
 std::uint32_t g_hpFrame = 0, g_hpLogs = 0;
 
@@ -362,7 +364,18 @@ std::uint64_t __fastcall HookConfigUpdate(std::uint64_t a, std::uint64_t b, std:
     const auto list = ReadExe<std::uintptr_t>(kRowList);
     if (g_hpOn && CoopActive() && list && ReadAny(list + 0x16, &rows) && rows == kGameRows)
         *reinterpret_cast<std::uint16_t*>(list + 0x16) = kGameRows + 1;
-    return g_realConfigUpdate(a, b, c, d);
+    const std::uint64_t result = g_realConfigUpdate(a, b, c, d);
+    // The friend can't change the host's choice: put it back and draw the rows again, as the game does after a left or
+    // right (before, the picked choice stayed lit). The host's new choice shows in an open menu this way too.
+    const auto values = ReadExe<std::uintptr_t>(kValues);  // 0 once the menu is closed
+    std::uint8_t shown = 0;
+    if (!g_host && g_redraw && g_rowOn && CoopActive() && values && ReadExe<std::uintptr_t>(kRowList) &&
+        ReadAny(values + kGameRows, &shown) && shown != g_hpChoice) {
+        reinterpret_cast<std::uint8_t*>(values)[kGameRows] = g_hpChoice;
+        reinterpret_cast<void(__fastcall*)()>(ExeBase() + kDrawRows)();
+        reinterpret_cast<void(__fastcall*)()>(ExeBase() + kDrawHelp)();
+    }
+    return result;
 }
 
 void SetHp(std::uint8_t choice, const char* who) {
@@ -384,7 +397,7 @@ void HpInit() {
     ok = ok && !ReadExe<std::uintptr_t>(kValues);
     g_hpOn = HookFunction(kEnemyStats, kEnemyStatsBytes, sizeof(kEnemyStatsBytes), reinterpret_cast<void*>(HookEnemyStats),
                           reinterpret_cast<void**>(&g_realEnemyStats), "an enemy's stats (Enemy HP)");
-    if (g_host && g_hpOn) SetHp(static_cast<std::uint8_t>(EnvInt("KH2COOP_ENEMY_HP", 0)), "kh2coop_player.ini");
+    if (g_host && g_hpOn) SetHp(static_cast<std::uint8_t>(EnvInt("KH2COOP_ENEMY_HP", 1)), "kh2coop_player.ini");
     if (!g_hpOn || !ok ||
         !HookFunctionAlways(kConfigUpdate, kConfigUpdateBytes, sizeof(kConfigUpdateBytes),
                             reinterpret_cast<void*>(HookConfigUpdate), reinterpret_cast<void**>(&g_realConfigUpdate),
@@ -413,6 +426,7 @@ void HpInit() {
     const std::uint8_t room = 0x40;  // the values' buffer
     Patch(kRowAlloc + 1, &room, 1);
     PatchRel(kRowFill, 1, g_cave + kAtFill);
+    g_redraw = Is(0x365038, kDrawCalls, sizeof(kDrawCalls));
     g_rowOn = true;
     Log("coop menus: Enemy HP is in the Config menu%s", g_host ? "" : " (the host's choice)");
 }
@@ -429,7 +443,7 @@ void HpFrame() {
             std::snprintf(text, sizeof(text), "%u", shown);
             PlayerSettingSave("ENEMY_HP", text);
             g_hpFrame = 0;
-        } else {
+        } else if (g_host || !g_redraw) {  // (the friend's: HookConfigUpdate, which also draws it)
             reinterpret_cast<std::uint8_t*>(values)[kGameRows] = g_hpChoice;
         }
     }

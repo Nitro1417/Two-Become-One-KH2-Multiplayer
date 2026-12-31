@@ -367,6 +367,7 @@ struct LocalEnemy {
     std::uint8_t hostBoost;       // friend: the host's verdict on its kill: 0 not known, 1 no boost, 2 boost (TODO 3.21)
     float ahead[3];               // friend: the push drawn last frame, a fast steady enemy (PushAhead, TODO 1.340)
     bool pushing;                 // friend: PushAhead wanted one last frame
+    bool ownWalk;                 // friend: a townsperson our own game keeps (OwnWalker)
 };
 LocalEnemy g_enemies[64];
 int g_enemyCount = 0;
@@ -1216,6 +1217,32 @@ void UnbindAll(const char* why) {
     if (n) Log("world: %d enemies unbound (%s)", n, why);
 }
 
+// Friend: a townsperson walking a round (model ..._RTN) comes when a player is near and goes when they leave, in each
+// game for its own Sora. One already on our screen when the host's came was moved to the host's place, and ours went
+// when the host left (two PCs 2026-12-30: 'it teleports the npc around'). So one of ours that was here first, somewhere
+// else, stays our own game's until it goes, and one the host leaves behind walks on in ours.
+constexpr std::uint64_t kWalkerFrames = 30;  // here this long before the host's: ours was first
+constexpr float kWalkerNear = 150.0f;        // the host's this close to ours: the same one, no jump to see
+bool TownWalker(const LocalEnemy& le) {
+    const char* model = Model(le.objId);
+    const std::size_t n = model ? strnlen(model, 32) : 0;
+    return !g_host && le.serial && n > 4 && std::memcmp(model + n - 4, "_RTN", 4) == 0 && IsNpc(le.actor);
+}
+bool OwnWalker(LocalEnemy& le, const Remote& r) {
+    if (le.ownWalk) return true;
+    if (g_frame - le.firstFrame <= kWalkerFrames || !TownWalker(le)) return false;
+    const float* at = reinterpret_cast<const float*>(le.actor + game::kActorEntity + game::kEntityPos);
+    const float* to = r.hist[r.count - 1].e.pos;
+    const float dx = at[0] - to[0], dy = at[1] - to[1], dz = at[2] - to[2], d = dx * dx + dy * dy + dz * dz;
+    if (d < kWalkerNear * kWalkerNear) return false;
+    le.ownWalk = true;
+    static int logged = 0;
+    if (logged++ < 40)
+        Log("world: ours#%u %s was here before the host's #%u, %.0f away: it stays our own game's", le.netId,
+            Model(le.objId), r.netId, std::sqrt(d));
+    return true;
+}
+
 constexpr std::uint64_t kObjectParkGraceFrames = 30;  // your pick 2026-11-14: 0.5 s, field objects only
 
 void BindEnemies() {
@@ -1262,8 +1289,8 @@ void BindEnemies() {
         }
         // Same spawn record on both PCs (serial) next: exact, whatever the positions.
         for (int k = 0; k < g_enemyCount && r.serial && best < 0; ++k) {
-            const LocalEnemy& le = g_enemies[k];
-            if (!le.bound && !le.killed && le.objId == r.objId && le.serial == r.serial) best = k, bestD = 0;
+            LocalEnemy& le = g_enemies[k];
+            if (!le.bound && !le.killed && le.objId == r.objId && le.serial == r.serial && !OwnWalker(le, r)) best = k, bestD = 0;
         }
         for (int k = 0; k < g_enemyCount && best < 0; ++k) {
             const LocalEnemy& le = g_enemies[k];
@@ -1329,7 +1356,12 @@ void BindEnemies() {
         LocalEnemy& le = g_enemies[k];
         if (!le.bound || le.killed) continue;
         Remote* r = FindRemote(kKindEnemy, le.bound);
-        if (!r || r->count == 0)
+        if ((!r || r->count == 0) && TownWalker(le)) {
+            le.bound = 0;
+            le.ownWalk = true;
+            static int logged = 0;
+            if (logged++ < 40) Log("world: ours#%u %s: the host's is gone, it walks on in our game", le.netId, Model(le.objId));
+        } else if (!r || r->count == 0)
             KillLocal(le, "the host's enemy is gone", false);
         else if (r->hist[r->count - 1].e.hp == 0 && !IsNpc(le.actor)) {  // an NPC at HP 0 is knocked out (Beast), not dead
             le.hostBoost = (r->hist[r->count - 1].e.flags & kFlagBoostKill) ? 2 : 1;  // TODO 3.21: for our kill grant

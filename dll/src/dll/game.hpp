@@ -215,6 +215,7 @@ constexpr std::uintptr_t kVendorRooms = 0x2A25378;
 constexpr std::uintptr_t kCharObjects = 0x2A25300;
 
 // Stats.
+constexpr std::uintptr_t kExp = 0x9ACF90;  // s32: the save's EXP (save + 0x36E0), the one the whole party levels by
 constexpr std::uintptr_t kSoraSlot = 0x2A23598;  // u32 HP (0 = Game Over), u32 max HP; Donald's slot 0x278 below, Goofy's below it
 // (actor): the game's Sora revive, movement back on. Not hooked: downed.cpp checks its bytes.
 constexpr std::uintptr_t kSoraRevive = 0x3AA8D0;

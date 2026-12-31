@@ -415,6 +415,7 @@ void Reset(const char* why) {
 // The stars over a lying Sora while Mickey fights: the game makes them only on its own Sora as he comes (exe+0x4158C0), so
 // the other player's copy lay with none (TODO 1.95). They end with the copy's next motion: made once it lies, and a rescue
 // that ends with the copy still down (Mickey's last HP) starts the lying motion again, as the get-up would.
+// Two Become One: on in every down, not only while Mickey fights, as over a knocked-out Donald or Goofy.
 void StarsOnCopy() {
     constexpr int kStars = 0x11;
     if (g_starCopy.at && PuppetCopyPaused() == g_starCopy.at && PuppetCopyDown() == kLyingMotion) return;  // a pause: still on
@@ -423,13 +424,12 @@ void StarsOnCopy() {
     const bool lying = copy.at && PuppetCopyDown() == kLyingMotion && ReadAny(copy.at + game::kActorMotion, &motion) &&
                        motion == kLyingMotion;
     const bool has = lying && g_starCopy.at == copy.at && live::Unmoved(g_starCopy);
-    if (lying && g_rescue) {
+    if (lying) {
         if (has || !PuppetSystemFx(copy.at, kStars, 0)) return;
         g_starCopy = copy;
         Log("mickey: the stars over the other player's lying Sora are on");
     } else if (g_starCopy.at) {
-        if (has) PuppetSetMotion(copy.at, kLyingMotion);
-        Log("mickey: the stars over the other player's Sora are over (%s)", has ? "still down" : "up, or gone");
+        Log("mickey: the stars over the other player's Sora are over (up, or gone)");
         g_starCopy = {};
     }
 }

@@ -131,6 +131,7 @@
 #include "aggro.hpp"
 #include "avatar_link.hpp"
 #include "common.hpp"
+#include "scene_sync.hpp"
 #include "downed.hpp"
 #include "game.hpp"
 #include "grab_sync.hpp"
@@ -642,7 +643,14 @@ void NoteOurFlash(std::uintptr_t by, std::int32_t index) {
 // A flash about to be kept out of our game is the whitein of a whiteout that ran here: it has to run here too.
 bool OurWhitein(std::uintptr_t by, std::int32_t index) { return index == 32 && by && by == g_ourWhiteBy; }
 
-void QueueFlash(std::int32_t index, std::uint64_t raw) {
+// Host: the script whose whiteout went to the friend with no whitein since. The other way round of g_ourWhiteBy: a boss
+// can let the friend go before its whitein, which then ran in our game only and left the friend's screen white for the
+// rest of the fight (Twilight Thorn's last grab scene, two PCs 2026-12-30). Only compared, never read.
+std::uintptr_t g_friendWhiteBy = 0;
+
+void QueueFlash(std::uintptr_t by, std::int32_t index, std::uint64_t raw) {
+    if (index == 31) g_friendWhiteBy = by;
+    else if (by == g_friendWhiteBy) g_friendWhiteBy = 0;
     Event e{};
     e.op = kOpScreen;
     e.a = index;
@@ -666,7 +674,7 @@ void SendParkedFlashes(std::uintptr_t by) {
             g_flashes[kept++] = g_flashes[i];
             continue;
         }
-        QueueFlash(g_flashes[i].index, g_flashes[i].raw);
+        QueueFlash(by, g_flashes[i].index, g_flashes[i].raw);
         const bool here = OurWhitein(by, g_flashes[i].index);
         if (here) RunFlash(g_flashes[i]);
         else ++g_heldBack;
@@ -701,7 +709,7 @@ void ReleaseFlashes() {
         const ParkedFlash& f = g_flashes[i];
         if (f.index == 31 && now - f.ms > 1000) continue;
         if (f.by == g_cameraBy) {
-            QueueFlash(f.index, f.raw);
+            QueueFlash(f.by, f.index, f.raw);
             const bool here = OurWhitein(f.by, f.index);
             if (here) RunFlash(f);
             else ++g_heldBack;
@@ -815,7 +823,7 @@ void ClearVictimsOnRoomChange() {
     std::memset(g_victims, 0, sizeof(g_victims));
     g_capturedBy[0] = g_capturedBy[1] = 0;
     g_controlOffBy = 0;
-    g_ourWhiteBy = 0;  // a room's load ends its fades
+    g_ourWhiteBy = g_friendWhiteBy = 0;  // a room's load ends its fades
 }
 
 // trap_obj_motion_capture(grabber, actor, ...) on our Sora or the copy while that one is hooked, or
@@ -2165,6 +2173,7 @@ void Apply(const Event& e) {
                 auto fn = reinterpret_cast<PFN_Trap>(WorldCensusTrapReal(0, e.a));
                 std::uint64_t args[16] = {e.raw};
                 if (fn) fn(args);
+                Log("grab sync: the host's %s runs here", WorldCensusTrapName(0, e.a));
                 break;
             }
             default:
@@ -4100,7 +4109,7 @@ bool GrabSyncHolds(int table, int index, const std::uint64_t* args) {
         std::uintptr_t by = WorldCensusScriptActor(), copy = PuppetCloneActor();
         // A kBothBlocks boss's flash: his combo hook's, its Sora's game; his block's, each presser's (RowFlashTo)
         if (const int rowTo = by ? RowFlashTo(by, index) : 0) {
-            if (rowTo & 2) QueueFlash(index, args[0]);
+            if (rowTo & 2) QueueFlash(by, index, args[0]);
             if ((rowTo & 1) || OurWhitein(by, index)) {
                 NoteOurFlash(by, index);
                 return false;
@@ -4112,13 +4121,17 @@ bool GrabSyncHolds(int table, int index, const std::uint64_t* args) {
             // An enemy's flash while its script has the copy as the player: kept for its camera (ParkedFlash).
             if (!g_holdCamera || !copy || ReadAt<std::uintptr_t>(ExeBase() + game::kPlayerPtr) != copy || !EnemysScript(by) ||
                 g_flashCount == 4) {
+                if (index == 32 && by && by == g_friendWhiteBy) {
+                    QueueFlash(by, index, args[0]);
+                    Log("grab sync: %s's whitein after its grab sent to the friend too: its whiteout ran there", Model(by));
+                }
                 NoteOurFlash(by, index);
                 return false;
             }
             g_flashes[g_flashCount++] = {by, args[0], index, AvatarLinkNowMs(), Model(by)};
             return true;
         }
-        QueueFlash(index, args[0]);
+        QueueFlash(by, index, args[0]);
         // A follow's boss shows its grab to both players: its flashes run here too (TODO 1.338 step 3).
         const bool follow = GrabSyncFollows(by);
         if (!g_holdCamera || OurWhitein(by, index) || follow) {
@@ -5024,9 +5037,39 @@ void GrabSyncOnScene(std::uintptr_t script, std::uintptr_t base, std::uintptr_t 
 
 void GrabSyncDetach(std::uintptr_t actor) { reinterpret_cast<PFN_Actor>(ExeBase() + kDetach)(actor); }
 
+// Both games: a fight's screen held fully white with nothing left to end it, whoever whited it out. After 4 s of our
+// player being free in the fight (not held, no scene, no shot's camera, not at 0 HP) it fades back in.
+constexpr std::uintptr_t kScreenFade = 0xABB3B0;  // +0x100 u8 white, +0x108 u32 state (4: fully out, held)
+constexpr std::uintptr_t kFadeIn = 0x156C90;      // (fade, frames, white)
+constexpr std::uint8_t kFadeInBytes[] = {0x44, 0x88, 0x81, 0x00, 0x01, 0, 0, 0xC7, 0x81, 0x08, 0x01, 0, 0};
+constexpr int kStuckWhiteFrames = 240;
+
+void StuckWhiteFrame() {
+    static int white = 0;
+    static std::uint32_t epoch = 0;
+    std::int32_t view = 0;
+    ReadAny(ExeBase() + game::kViewMode, &view);
+    const std::uint32_t scene = ReadExe<std::uint32_t>(game::kSceneState);
+    const bool stuck = ReadExe<std::uint32_t>(kScreenFade + 0x108) == 4 && ReadExe<std::uint8_t>(kScreenFade + 0x100) &&
+                       CoopActive() && epoch == live::RoomEpoch() && scene != 3 && scene != 4 && view != 1 &&
+                       !GrabSyncOurSoraHeld() && ReadExe<std::int32_t>(0x2A23598) > 0 &&
+                       (SceneSyncMissionRunning() || DownedBossFight());
+    epoch = live::RoomEpoch();
+    if (!stuck) {
+        white = 0;
+        return;
+    }
+    if (++white < kStuckWhiteFrames) return;
+    white = 0;
+    static const bool ok = std::memcmp(reinterpret_cast<const void*>(ExeBase() + kFadeIn), kFadeInBytes, sizeof(kFadeInBytes)) == 0;
+    Log("grab sync: the screen stayed white for %d frames of a fight: %s", kStuckWhiteFrames, ok ? "faded back in" : "left (other code)");
+    if (ok) reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::int32_t, std::uint8_t)>(ExeBase() + kFadeIn)(ExeBase() + kScreenFade, 12, 1);
+}
+
 void GrabSyncFrame() {
     if (!g_on) return;
     ++g_frame;
+    StuckWhiteFrame();
     if (!g_host) ShotCheckFrame();
     if (g_host && g_copyDrawFrame && g_frame - g_copyDrawFrame <= 2) LogCopyDraw(g_frame - g_copyDrawFrame);
     if (g_shotRunning) {  // research: the running shot's camera (GrabSyncOnScene), until the view is no longer its

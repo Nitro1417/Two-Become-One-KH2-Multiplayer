@@ -329,10 +329,10 @@ def roxas_player_voice(root, out):
     return text
 
 
-# The Roxas player's own HUD face: a bit smaller and higher than Sora's, so his necklace ends at the top of the HP
-# ring (tuned live with the user, 2026-10-20).
-PLAYER_FACE_SCALE = 0.97
-PLAYER_FACE_UP = 8
+# The Roxas player's own HUD face: exactly as the game draws him in the prologue (the user's word 2026-12-31; it was
+# 0.97 and 8 higher before).
+PLAYER_FACE_SCALE = 1.0
+PLAYER_FACE_UP = 0
 
 
 def roxas_player_faces(data, out):
@@ -354,7 +354,7 @@ def roxas_player_faces(data, out):
             if name == b"face" and kind in faces and len(faces[kind]) == size:
                 blob[off:off + size] = faces[kind]
                 done = True
-                if kind == 0x19:  # his picture sits lower in its frame than Sora's: smaller and higher (as party_face)
+                if kind == 0x19:  # (PLAYER_FACE_SCALE / _UP: as in the prologue)
                     at = off + struct.unpack_from("<I", blob, off + 0x14)[0]
                     for g in range(struct.unpack_from("<I", blob, off + 0x10)[0]):
                         l, t, r, b = (round(v * PLAYER_FACE_SCALE)

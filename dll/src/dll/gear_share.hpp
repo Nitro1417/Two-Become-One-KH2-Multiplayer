@@ -9,6 +9,8 @@ void GearShareInit(bool host);  // from world sync's init: the menu's two pick c
 bool GearShareOn();             // on, and both hooks in: the companions' gear records are the shared set
 void GearShareFrame();          // from OnFrame (game thread): ownership, the records, the "KH2e" packet
 void GearShareOnPacket(const char* buf, int n);  // a "KH2e" packet from the other game
+void GearShareOnLevelPacket(const char* buf, int n);  // "KH2l": the host's companion levels, stats and abilities
+void GearShareLevelUp(bool before);  // around the game's own level-up: the friend's EXP doesn't level the companions
 // From the list input hook (gummi_flight.cpp), after the game's own answer `r`: -2 (back) instead while a locked
 // member's slot screen or pick list is up and running.
 int GearShareListInput(std::uintptr_t list, int r);

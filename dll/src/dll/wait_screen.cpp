@@ -3,8 +3,9 @@
 // Our game stays black while the other player is still in the scene we finished (follow.cpp's held move), still loading
 // (load_barrier.cpp) or not yet at the story spot we stand at (scene_sync.cpp). With only the loading heart turning it
 // looked like a crash (a two-PC game 2026-12-29), so this says who we wait for. The game thread picks the message; a
-// thread of its own shows it in a small black window over the game's, which takes no focus and no clicks and shows only
-// while the game is in front (the way of diag_hud.cpp).
+// game draws it itself (screen_text.cpp). Only when it can't (its fade step isn't running), a thread of its own shows it
+// in a small black window over the game's, which takes no focus and no clicks and shows only while the game is in front
+// (the way of diag_hud.cpp); a real Fullscreen game covers that one.
 
 #include "wait_screen.hpp"
 
@@ -20,6 +21,7 @@
 #include "load_barrier.hpp"
 #include "notices.hpp"
 #include "scene_sync.hpp"
+#include "screen_text.hpp"
 
 namespace kh2coop {
 namespace {
@@ -34,12 +36,28 @@ struct Text {
 };
 SRWLOCK g_lock = SRWLOCK_INIT;
 Text g_text {};
-volatile LONG g_show = 0;
+volatile LONG g_show = 0;    // the message is up
+volatile LONG g_window = 0;  // ... in our window, as the game isn't drawing it
 
 // ---- Game thread ----
 
 Wait g_wait = kNone;
-ULONGLONG g_since = 0;
+ULONGLONG g_since = 0, g_shownAt = 0;
+char g_title[80], g_line[80];
+
+// The message in the game's picture: the title, three dots taking turns, the line under them.
+void InPicture(bool on, ULONGLONG now) {
+    if (!on) {
+        for (int s = kTextWaitTitle; s <= kTextWaitDotsEnd; ++s) ScreenTextClear(static_cast<ScreenTextSlot>(s));
+        return;
+    }
+    ScreenTextSet(kTextWaitTitle, g_title, 256, 184, 18, TextAlign::kCentre, 0xF0F0F5);
+    ScreenTextSet(kTextWaitLine, g_line, 256, 222, 13, TextAlign::kCentre, 0x969BAA);
+    const int lit = static_cast<int>(now / 400 % 3);
+    for (int i = 0; i < 3; ++i)
+        ScreenTextSet(static_cast<ScreenTextSlot>(kTextWaitDots + i), ".", 256 + (i - 1) * 12, 199, 18, TextAlign::kCentre,
+                      i == lit ? 0xF0C85A : 0x464852);
+}
 
 // ---- Panel thread ----
 
@@ -92,7 +110,7 @@ void Draw(HDC dc, int w, int h, const Text& t, ULONGLONG ms) {
 }
 
 void Tick() {
-    const bool wanted = g_show != 0;
+    const bool wanted = g_window != 0;
     if (!wanted && !IsWindowVisible(g_panel)) return;
     if (!g_game || !IsWindow(g_game)) {
         g_game = nullptr;
@@ -206,6 +224,8 @@ void WaitScreenFrame() {
             std::swprintf(t.title, sizeof(t.title) / sizeof(t.title[0]), what, name);
             std::swprintf(t.line, sizeof(t.line) / sizeof(t.line[0]), L"%ls",
                           wait == kSpot ? L"Circle: go back" : L"You'll continue together");
+            std::snprintf(g_title, sizeof(g_title), "%ls", t.title);
+            std::snprintf(g_line, sizeof(g_line), "%ls", t.line);
             AcquireSRWLockExclusive(&g_lock);
             g_text = t;
             ReleaseSRWLockExclusive(&g_lock);
@@ -213,10 +233,14 @@ void WaitScreenFrame() {
     }
     if (g_wait != kNone && !g_show && now - g_since >= kDelayMs) {
         InterlockedExchange(&g_show, 1);
+        g_shownAt = now;
         Log("wait screen: %s", g_wait == kScene ? "the other player is still in the scene"
                                : g_wait == kSpot ? "the other player isn't at this story spot yet"
                                                  : "the other player is still loading");
     }
+    InPicture(g_show != 0, now);
+    const LONG window = g_show && now - g_shownAt > 300 && !ScreenTextWorks();
+    if (InterlockedExchange(&g_window, window) != window && window) Log("wait screen: the game isn't drawing it: our window instead");
 }
 
 }  // namespace kh2coop

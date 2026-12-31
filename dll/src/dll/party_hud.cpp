@@ -223,7 +223,8 @@ std::int32_t g_peerHp = -1;
 int g_peerDowned = -1;          // the downed state the copy's widget last showed (-1 = none yet)
 PFN_FaceLookup g_realFaceLookup = nullptr;
 int g_faceScale = 50;                              // percent of Sora's own face size
-int g_roxasFaceDy = 3;  // Two Become One: our Roxas face (a _RX body) this much lower in the copy's widget
+int g_roxasFaceDy = -1;  // Two Become One: our Roxas face (a _RX body) this much lower in the copy's widget. The face file
+                         // is the prologue's own since 2026-12-31 (it was 8 higher, 4 here, with 3 on top): the same place
 alignas(16) std::uint8_t g_smallFace[0x1000];      // the copy's scaled face layout (the widget keeps using it)
 std::uint32_t g_faceSwaps = 0;  // the peer HP the copy's widget last showed
 // The copy's gauge keeps the face it looked up until its next refresh (F804): the file the lookup read (the copy's
@@ -947,7 +948,7 @@ void PartyHudInit() {
                               reinterpret_cast<void*>(HookGaugeUpdate), reinterpret_cast<void**>(&g_realGaugeUpdate),
                               "party widget update (copy shows the peer's HP)");
     g_faceScale = EnvInt("KH2COOP_COPY_HUD_FACE_SCALE", 50);
-    g_roxasFaceDy = EnvInt("KH2COOP_ROXAS_FACE_DY", 3);
+    g_roxasFaceDy = EnvInt("KH2COOP_ROXAS_FACE_DY", -1);
     // Hooked at any scale: the copy's gauge notes the file its face came from (F804).
     HookFunction(kFaceLookup, kFaceLookupBytes, sizeof(kFaceLookupBytes), reinterpret_cast<void*>(HookFaceLookup),
                  reinterpret_cast<void**>(&g_realFaceLookup), "face picture lookup (the copy's: smaller, its file noted)");

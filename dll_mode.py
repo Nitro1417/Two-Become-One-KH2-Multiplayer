@@ -116,6 +116,11 @@ def install(openkh):
         yml_text += twins
     except (OSError, KeyError, ValueError):
         pass   # no Roxas Complete or no extracted table: both players show as Sora
+    try:   # Roxas's Kingdom Key: King Mickey's Keyblade, from the player's own game files
+        import roxas_blade
+        yml_text += roxas_blade.build(_data_dir(openkh), folder)
+    except OSError:
+        pass   # no such files: Roxas keeps the Kingdom Key
     try:   # the downed player's motions, from the player's own game files
         import rescue_motions
         yml_text += rescue_motions.build(_data_dir(openkh), folder, _other_mods(openkh))
