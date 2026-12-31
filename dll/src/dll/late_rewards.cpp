@@ -10,7 +10,9 @@
 //          (exe+0x3F61A0). The rows' own flag field is off for more than half of them, so kRewards below is read out of the
 //          area scripts (every setting with a flag and items, in the setting's order: the Keyblade goes before the form that
 //          holds it). Two settings have two outcomes and one flag: 0x862, the Struggle final, gives the Champion Belt
-//          here, and 0x484B one boost. Items of settings without a flag (cups, Data bosses) can't be told from the story.
+//          here, and 0x484B one boost. Cups, Absent Silhouettes, Data bosses and the Lingering Will (the user, 2026-12-31)
+//          set their flag in the fight's last setting, which starts the program that gives the items: the second part of
+//          the list. They can be won again and pay every time, so 'the second one is taken out' holds for a minute only.
 //          A flag that comes from the other game and is new to our save owes us its items. Drive Forms, charms, reports and
 //          Keyblades are also looked for every 10 s: our save has the flag and not the item, as saves from before this.
 //   Bonus: the game keeps a bit per bonus (save+0x3704) and its own giver, exe+0x3EDCA0(id), does nothing for one it has
@@ -51,6 +53,15 @@ constexpr Reward kRewards[] = {
     {0x402A, 0x14B}, {0x402F, 0x212}, {0x4413, 0x10B}, {0x4809, 0x115}, {0x4809, 0x214}, {0x4812, 0x20F},
     {0x4814, 0x116}, {0x4814, 0x1F0}, {0x4817, 0x215}, {0x481E, 0x217}, {0x4825, 0x219}, {0x484B, 0x22B},
     {0x484D, 0x22A},
+    // the flag in the fight's own setting, the items in the program it starts: the cups (he09 -> he13) ...
+    {0x183E, 0x201}, {0x183E, 0x21C}, {0x1840, 0x203}, {0x1840, 0x21E}, {0x1841, 0x202}, {0x1841, 0x21D},
+    {0x1844, 0x204}, {0x1844, 0x205}, {0x1851, 0x206},
+    // ... the Absent Silhouettes and the Lingering Will ...
+    {0x109B, 0x220}, {0x109B, 0x225}, {0x109C, 0x221}, {0x109C, 0x226}, {0x109D, 0x223}, {0x109D, 0x228},
+    {0x109E, 0x222}, {0x109E, 0x227}, {0x109F, 0x224}, {0x109F, 0x229}, {0x3022, 0x24B},
+    // ... and the Data bosses, some with a Silhouette's row
+    {0x08DC, 0x231}, {0x10B0, 0x225}, {0x10B1, 0x226}, {0x10B2, 0x227}, {0x10B5, 0x230}, {0x10B7, 0x229},
+    {0x10B8, 0x228}, {0x1427, 0x22F}, {0x484E, 0x22E}, {0x4850, 0x22C}, {0x4851, 0x22D},
 };
 constexpr int kCount = sizeof(kRewards) / sizeof(kRewards[0]);
 
@@ -59,6 +70,7 @@ constexpr std::uint32_t kFlags = 0x1C90, kBonuses = 0x3704, kWeapon = 0x24F0, kF
 constexpr int kFormCount = 5;  // Valor to Final; the later records hold fixed Keyblades (0x47, 0x2A) from a new game on
 constexpr std::uintptr_t kItemBits = 0x9ACF70;  // u32s: the items the game keeps as one bit, by the item row's +0x12
 constexpr std::uint8_t kTypeKeyblade = 2;
+constexpr std::uint16_t kHadesTrophy = 0x219, kConnection = 0x251;  // key items kept as a number: never sold or used up
 constexpr int kBonusCount = kBonusBytes * 8;
 
 constexpr std::uintptr_t kGiveBonus = 0x3EDCA0;  // (id): once per save, all members
@@ -72,7 +84,7 @@ constexpr std::uintptr_t kBonusBurst = 0x3ED350;  // (actor): the burst of light
 constexpr std::uint8_t kBonusBurstBytes[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xD9, 0xE8, 0x32, 0x92};
 using PFN_BonusBurst = void(__fastcall*)(std::uintptr_t);
 
-constexpr std::uint64_t kWait = 300, kAfterScene = 60, kLookEvery = 600;
+constexpr std::uint64_t kWait = 300, kAfterScene = 60, kLookEvery = 600, kTwice = 3600;
 constexpr int kShown = 2;  // up to this many at once with the game's own boxes
 
 enum State : std::uint8_t { kNone, kOwed, kGiven };
@@ -117,9 +129,11 @@ int IndexOf(std::uintptr_t row) {
     std::uint16_t id = 0;
     std::uint8_t type = 0;
     if (!ReadAny(row, &id) || !ReadAny(row + 4, &type) || type != 1) return -1;
+    int best = -1;  // of two with the same row the one owed or given last
     for (int i = 0; i < kCount; ++i)
-        if (kRewards[i].row == id) return i;
-    return -1;
+        if (kRewards[i].row == id && (best < 0 || (g_state[i] != kNone && (g_state[best] == kNone || g_since[i] > g_since[best]))))
+            best = i;
+    return best;
 }
 
 // An item one has or hasn't: 1 ours, 0 missing, -1 one that comes in numbers.
@@ -129,6 +143,7 @@ int Unique(std::uint16_t item) {
     std::uint16_t at = 0;
     if (!row || !ReadAny(row + 2, &type) || !ReadAny(row + 3, &how) || !ReadAny(row + 0x12, &at)) return -1;
     if (how & 1) return (ReadAt<std::uint32_t>(ExeBase() + kItemBits + 4u * (at >> 5)) >> (at & 31)) & 1;
+    if (item == kHadesTrophy || item == kConnection) return ReadAny(ExeBase() + game::kBag + at, &bag) ? bag != 0 : -1;
     if (type != kTypeKeyblade) return -1;
     if (ReadAny(ExeBase() + game::kBag + at, &bag) && bag) return 1;
     if (ReadAt<std::uint16_t>(Save() + kWeapon) == item) return 1;
@@ -205,7 +220,7 @@ void LateRewardsBonuses(const std::uint8_t* theirs) {
 bool LateRewardsTaken(std::uintptr_t row) {
     const int i = g_frame ? IndexOf(row) : -1;
     if (i < 0) return false;
-    const bool twice = g_state[i] == kGiven;
+    const bool twice = g_state[i] == kGiven && g_frame - g_since[i] < kTwice;
     if (g_state[i] == kOwed) Log("late rewards: our own game gives treasure row 0x%X: no longer owed", kRewards[i].row);
     g_state[i] = kNone;
     return twice;
@@ -288,6 +303,7 @@ void LateRewardsFrame(bool mayGive) {
             continue;
         }
         g_state[i] = kGiven;
+        g_since[i] = g_frame;
         g_sinceLoad[i] = true;
         ++items;
         if (!quiet) StorySyncShowItem(item);

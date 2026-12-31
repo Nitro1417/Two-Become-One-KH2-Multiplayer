@@ -353,6 +353,36 @@ std::uint64_t __fastcall HookEnemyStats(std::uint64_t stats, std::uint64_t entry
     return result;
 }
 
+// The enemy's HP bar (exe+0x183520 show, 0x183220 set, 0x1832A0 hit) has 200 HP a bar and 16 stacked ones under it (0x3F0
+// each from +0xC08, exe+0x182D40): with more it starts parts past the object's end, and the game closed (exe+0x192085:
+// Data Xaldin with x2 HP, 6800; bench 2026-12-31). An enemy above 3400 HP has all 17 bars (the user's pick, 2026-12-31):
+// the last 16 are the usual 200 each, the first one holds all the rest.
+constexpr std::uintptr_t kBarShow = 0x183520, kBarSet = 0x183220, kBarHit = 0x1832A0;
+constexpr std::uint8_t kBarShowBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20};
+constexpr std::uint8_t kBarSetBytes[] = {0x48, 0x83, 0xEC, 0x28, 0x8B, 0x81, 0x0C, 0x4B, 0x00, 0x00, 0x3B, 0xD0};
+constexpr std::uint8_t kBarHitBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20};
+constexpr int kBarMost = 3400, kBarPlain = kBarMost - 200;
+using PFN_BarShow = std::uintptr_t(__fastcall*)(int, int);
+using PFN_BarChange = void(__fastcall*)(std::uintptr_t, int);
+PFN_BarShow g_realBarShow = nullptr;
+PFN_BarChange g_realBarSet = nullptr, g_realBarHit = nullptr;
+int g_barMax = 0;  // the shown enemy's own maximum
+
+int OnBar(int hp) {
+    if (g_barMax <= kBarMost || hp <= kBarPlain) return hp;
+    if (hp >= g_barMax) return kBarMost;
+    return kBarPlain + 1 + static_cast<int>(static_cast<std::int64_t>(hp - kBarPlain - 1) * 199 / (g_barMax - kBarPlain - 1));
+}
+
+std::uintptr_t __fastcall HookBarShow(int hp, int max) {
+    g_barMax = max;
+    static std::uint32_t logs = 0;
+    if (max > kBarMost && logs++ < 20) Log("coop menus: an enemy with %d of %d HP: its first bar holds all above %d", hp, max, kBarPlain);
+    return g_realBarShow(OnBar(hp), max > kBarMost ? kBarMost : max);
+}
+void __fastcall HookBarSet(std::uintptr_t bar, int hp) { g_realBarSet(bar, OnBar(hp)); }
+void __fastcall HookBarHit(std::uintptr_t bar, int hp) { g_realBarHit(bar, OnBar(hp)); }
+
 std::uint64_t __fastcall HookBuildList(std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d) {
     if (auto values = ReadExe<std::uintptr_t>(kValues)) reinterpret_cast<std::uint8_t*>(values)[kGameRows] = g_hpChoice;
     return reinterpret_cast<PFN_Four>(ExeBase() + kBuildList)(a, b, c, d);
@@ -395,6 +425,13 @@ void HpInit() {
         ++n;
     }
     ok = ok && !ReadExe<std::uintptr_t>(kValues);
+    // The show last: without the other two nothing is scaled.
+    if (HookFunction(kBarSet, kBarSetBytes, sizeof(kBarSetBytes), reinterpret_cast<void*>(HookBarSet),
+                     reinterpret_cast<void**>(&g_realBarSet), "enemy HP bar set") &&
+        HookFunction(kBarHit, kBarHitBytes, sizeof(kBarHitBytes), reinterpret_cast<void*>(HookBarHit),
+                     reinterpret_cast<void**>(&g_realBarHit), "enemy HP bar hit"))
+        HookFunction(kBarShow, kBarShowBytes, sizeof(kBarShowBytes), reinterpret_cast<void*>(HookBarShow),
+                     reinterpret_cast<void**>(&g_realBarShow), "enemy HP bar show");
     g_hpOn = HookFunction(kEnemyStats, kEnemyStatsBytes, sizeof(kEnemyStatsBytes), reinterpret_cast<void*>(HookEnemyStats),
                           reinterpret_cast<void**>(&g_realEnemyStats), "an enemy's stats (Enemy HP)");
     if (g_host && g_hpOn) SetHp(static_cast<std::uint8_t>(EnvInt("KH2COOP_ENEMY_HP", 1)), "kh2coop_player.ini");

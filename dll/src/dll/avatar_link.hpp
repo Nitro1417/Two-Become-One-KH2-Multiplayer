@@ -37,7 +37,14 @@ struct HitShape {
 // `damage` HP). Sent reliably (AvatarLinkSendReliable): it arrives once.
 // `info` = the hit's details for the receiver's own protection and survive rules (puppet.cpp), 0 when the game's
 // hit apply didn't give any; `shape` = what the receiver's game needs to play the hit's reaction (null = none).
-void AvatarLinkSendHit(int damage, int react, int info, const HitShape* shape);
+// `from` = the enemy that hit: the host's number and room visit of it (world_sync.cpp; 0 = not known) and how far it was
+// from the copy it hit.
+#pragma pack(push, 1)
+struct HitFrom {
+    std::uint16_t enemy, instance, reach;
+};
+#pragma pack(pop)
+void AvatarLinkSendHit(int damage, int react, int info, const HitShape* shape, HitFrom from = {});
 // Tells the peer its player was healed by us (our Cure reached their copy, or we used an item on
 // it): `percent` of their max HP, `source` 1 = Cure, 2 = item. Sent like a hit.
 void AvatarLinkSendHeal(int percent, int source, int info = 0);

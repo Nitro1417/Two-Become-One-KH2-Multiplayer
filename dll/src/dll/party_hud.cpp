@@ -374,7 +374,19 @@ void TellHostHp(std::uintptr_t gauge) {
     }
 }
 
+// A room taken down with the HUD up (the Game Over after both went down): for a frame the gauges still hold characters
+// the game has freed, and its updates read their stat blocks (exe+0x3C1D30, 0x180C36; both PCs, bench 2026-12-31).
+bool GaugeOfFreed(std::uintptr_t actor) {
+    std::uintptr_t stats = 0;
+    std::int32_t hp = 0;
+    if (!actor || (ReadAny(actor + game::kActorStats, &stats) && (!stats || ReadAny(stats, &hp)))) return false;
+    static std::uint32_t logs = 0;
+    if (logs++ < 20) Log("hud: a gauge of a freed character: not updated this frame");
+    return true;
+}
+
 void __fastcall HookGaugeUpdate(void* gauge) {
+    if (GaugeOfFreed(*reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(gauge) + kGaugeActor))) return;
     TellHostHp(reinterpret_cast<std::uintptr_t>(gauge));
     GaugeUpdateFor(gauge, g_realGaugeUpdate);
 }
@@ -384,6 +396,8 @@ bool g_downFace = false;
 
 void __fastcall HookPlayerGaugeUpdate(void* gauge) {
     std::uintptr_t actor = *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(gauge) + kGaugeActor);
+    if (GaugeOfFreed(actor)) return;
+    if (Party()[0] != actor) return g_realPlayerGaugeUpdate(gauge);  // the face waits for the listed one
     bool lying = actor && (DownedIsLying() || MickeyStandIn(actor));  // kept lying until the down takes over (TODO 1.461)
     if (lying != g_downFace) {
         g_downFace = lying;

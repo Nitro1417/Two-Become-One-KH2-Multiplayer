@@ -73,6 +73,7 @@ struct Packet {
     std::uint8_t phase;                  // our Start menu phase (kPhase...)
     std::uint32_t menuSeq;               // counts our phase's changes: an older packet's phase is ignored
     std::uint32_t session;               // which shared Start menu our phase belongs to
+    std::uint8_t rules;  // kRulesNone / Page / Intro
 };
 #pragma pack(pop)
 enum : std::uint8_t { kPhaseOut = 0, kPhaseMenu = 1, kPhaseWaiting = 2, kPhaseHeld = 3 };
@@ -145,10 +146,14 @@ constexpr ULONGLONG kTutorialHoldMs = 10000, kTutorialAwayMs = 1000;
 ULONGLONG g_tutorialHeldAt = 0;
 bool g_tutorialAway = false;
 
+// A minigame's how-to screen, told to the other game (TutorialFrame).
+enum : std::uint8_t { kRulesNone = 0, kRulesPage = 1, kRulesIntro = 2 };  // open; closed and the mission not started yet
+std::uint8_t g_rules = kRulesNone, g_remoteRules = kRulesNone;
+
 void Send() {
     Packet p {kMagic, kVersion, AvatarLinkBuild(), g_epoch, static_cast<std::uint8_t>(g_localPaused),
               g_tutorial, static_cast<std::uint8_t>(g_closeRetry),
-              g_phase, g_menuSeq, g_session};
+              g_phase, g_menuSeq, g_session, g_rules};
     AvatarLinkSendRaw(&p, sizeof(p));
 }
 
@@ -326,6 +331,16 @@ bool g_howToUp = false;  // ours is open and our player hasn't pressed Cross on 
 bool g_wasHowTo = false;
 std::uint64_t g_tutorialPressAt = 0;
 int g_tutorialPresses = 0;
+// Only one of us gets the screen (Two Become One, 2026-12-31): the game shows it once per save, so whoever had played the
+// minigame before started alone, with the timer running and their orbs lost, while the other still read. Theirs up and
+// none of ours once our own start is over (the mission's intro holds the timer with bit 4): the wait screen until their
+// mission starts too (PauseSyncScreen), a minute at most: a player away from their PC must not hold the other for good.
+constexpr std::uintptr_t kMissionTimerPause = 0xABB854;  // mission_sync.cpp kTimer + 4
+constexpr std::uint32_t kMissionIntro = 4;
+constexpr int kReadingFrames = 10;
+constexpr ULONGLONG kRulesHoldMs = 60000;
+int g_peerReads = 0;  // frames in a row
+ULONGLONG g_peerReadsSince = 0;
 
 void TutorialFrame() {
     std::uint8_t menu = 0xFF;
@@ -336,6 +351,24 @@ void TutorialFrame() {
     else if (!g_wasHowTo) g_howToUp = true;
     else if (InputRawButtons() & kCross) g_howToUp = false;
     g_wasHowTo = open;
+    const bool intro = (ReadExe<std::uint32_t>(kMissionTimerPause) & kMissionIntro) != 0;
+    const std::uint8_t rules = open ? kRulesPage : g_rules != kRulesNone && intro ? kRulesIntro : kRulesNone;
+    if (rules != g_rules) {
+        g_rules = rules;
+        for (int i = 0; i < 3; ++i) Send();
+    }
+    const ULONGLONG ms = GetTickCount64();
+    if (open || g_remoteRules == kRulesNone || ms - g_lastPacketMs > kStaleMs || !PeerInOurRoom()) g_peerReadsSince = 0;
+    else if (!g_peerReadsSince) g_peerReadsSince = ms;
+    // Their intro alone starts no wait: both had the page, and theirs closed a moment after ours.
+    const bool reads = g_peerReadsSince && !intro && ms - g_peerReadsSince < kRulesHoldMs &&
+                       (g_remoteRules == kRulesPage || g_peerReads);
+    if (g_peerReads >= kReadingFrames && !reads)
+        Log("pause sync: ours goes on: %s", g_peerReadsSince ? "the other player has read the rules for a minute"
+                                                             : "the other player is done with the rules");
+    g_peerReads = reads ? g_peerReads + 1 : 0;
+    if (g_peerReads == kReadingFrames)
+        Log("pause sync: the other player reads the rules and our save has seen them: the wait screen");
     if (!open) {  // ours is closed: nothing to follow
         if (g_tutorialPresses)
             Log("pause sync: our how-to screen closed after %d press(es) of ours", g_tutorialPresses);
@@ -471,6 +504,7 @@ void PauseSyncOnPacket(const char* buf, int n) {
     if (p.version != kVersion || p.build != AvatarLinkBuild()) return;
     g_lastPacketMs = GetTickCount64();
     g_remoteTutorial = p.tutorial;
+    g_remoteRules = p.rules;
     g_peerPausedNow = p.paused != 0;
     if (p.menuSeq >= g_remoteMenuSeq && (p.phase != g_remotePhase || p.session != g_remoteSession)) {
         Log("pause sync: start menu: the other player's phase %u -> %u (session %u)", g_remotePhase, p.phase, p.session);
@@ -500,6 +534,7 @@ bool PauseSyncPeerInMenu() {
 void PauseSyncOnPeerRestart() {
     g_remoteEpoch = 0;  // its epochs start again from 0
     g_remoteTutorial = kTutorialNone;
+    g_remoteRules = kRulesNone;
     g_wantActive = false;
     g_remotePaused = g_peerPausedNow = false;
     g_remoteMenuSeq = 0;
@@ -520,6 +555,10 @@ int PauseSyncScreen(const char** line) {
     }
     if (g_phase == kPhaseHeld) {  // the wait screen for the other player's Start menu
         *line = WaitingLine();
+        return 3;
+    }
+    if (g_peerReads >= kReadingFrames) {
+        *line = AvatarLinkIsHost() ? "The Client is reading the rules." : "The Host is reading the rules.";
         return 3;
     }
     // Their fight pause, which our Start press didn't (or couldn't) follow: no request pending and no pause of ours.

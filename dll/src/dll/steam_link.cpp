@@ -53,6 +53,13 @@ constexpr int kJoinRequested = 337;  // GameRichPresenceJoinRequested_t {u64 fri
 constexpr int kJoinRequestedSize = 264;
 constexpr int kConfigSessionRequest = 204;  // k_ESteamNetworkingConfig_Callback_MessagesSessionRequest
 constexpr int kConfigSessionFailed = 205;   // k_ESteamNetworkingConfig_Callback_MessagesSessionFailed
+// Two Become One: a session outlives this much silence. Steam's own 10 s closed it in a short internet outage (a VPN's,
+// 2026-12-31), and a new one needs the Steam client signed in again, which it only tries 10 to 20 s after the outage:
+// 46 s without the other player for ~20 s without internet. Kept open, the packets just go on. No longer than this:
+// while the old session is open, one from a restarted game is turned away (GameNetworkingSockets,
+// BHandleNewIncomingConnection), and a game takes about this long to start again.
+constexpr int kConfigTimeoutConnected = 25;  // k_ESteamNetworkingConfig_TimeoutConnected, ms
+constexpr int kKeepSessionMs = 30000;
 constexpr int kSendFlags = 1 | 32;          // unreliable, no Nagle delay, restart a broken session
 constexpr int kRelationshipFriend = 3;      // k_EFriendRelationshipFriend
 constexpr std::uint32_t kPeerSilentMs = 10000;  // a joined friend this quiet counts as gone
@@ -71,6 +78,8 @@ struct Api {
     void (*runCallbacks)(void*);
     void (*initRelay)(void*);
     bool (*setGlobalPtr)(void*, int, void*);
+    bool (*setGlobalInt)(void*, int, std::int32_t);
+    bool (*loggedOn)(void*);
     int (*send)(void*, const Identity*, const void*, std::uint32_t, int, int);
     int (*receive)(void*, int, Message**, int);
     bool (*accept)(void*, const Identity*);
@@ -180,6 +189,8 @@ bool Resolve() {
            Get(dll, a.runCallbacks, "SteamAPI_ISteamNetworkingSockets_RunCallbacks") &&
            Get(dll, a.initRelay, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess") &&
            Get(dll, a.setGlobalPtr, "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValuePtr") &&
+           Get(dll, a.setGlobalInt, "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32") &&
+           Get(dll, a.loggedOn, "SteamAPI_ISteamUser_BLoggedOn") &&
            Get(dll, a.send, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser") &&
            Get(dll, a.receive, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel") &&
            Get(dll, a.accept, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser") &&
@@ -217,6 +228,8 @@ void TryStart() {
         g_on = false;
         return;
     }
+    const bool kept = g_api.setGlobalInt(g_utils, kConfigTimeoutConnected, kKeepSessionMs);
+    Log("steam link: the connection outlives %d s of silence: %s", kKeepSessionMs / 1000, kept ? "yes" : "no, Steam refused it");
     g_api.registerCallback(&g_joinRequested, kJoinRequested);
     g_ready = true;
     if (g_peer) SetPeer(g_peer);
@@ -252,6 +265,11 @@ void SteamLinkFrame(bool coopOn) {
         return;
     }
     g_api.runCallbacks(g_sockets);
+    static bool wasLoggedOn = true;
+    if (const bool on = g_api.loggedOn(g_user); on != wasLoggedOn) {  // whose internet it was, for the logs
+        wasLoggedOn = on;
+        Log("steam link: the Steam client on this PC %s", on ? "is signed in again" : "lost its own connection to Steam");
+    }
     static std::uint32_t coopFrames = 0;
     if (coopOn) ++coopFrames;
     if ((g_testJoin == 1 && !g_locked) || (g_testJoin == 2 && coopFrames == 300)) {

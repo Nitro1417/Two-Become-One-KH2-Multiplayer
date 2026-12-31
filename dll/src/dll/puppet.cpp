@@ -159,6 +159,9 @@ int g_pendingDamage[kMaxPendingHits], g_pendingReact[kMaxPendingHits], g_pending
 HitShape g_pendingShape[kMaxPendingHits];
 std::uint64_t g_pendingArrived[kMaxPendingHits];  // GetTickCount64 when it came
 std::uint32_t g_pendingMark[kMaxPendingHits];     // the host's mark: our last press its game ran before it (TODO 1.395)
+bool g_pendingPaired[kMaxPendingHits] = {};  // our own game's hit of the same attack took its HP ("Hits only our game saw")
+HitFrom g_pendingFrom[kMaxPendingHits] = {};  // the enemy that made it
+std::uint8_t g_pendingDodge[kMaxPendingHits] = {};  // Dodge: "Hits we dodged on our screen"
 int g_pendingCount = 0;
 using PFN_ApplyHit = void(__fastcall*)(void* victim, void* hit);
 PFN_ApplyHit g_realApplyHit = nullptr;
@@ -1752,6 +1755,115 @@ PendingReaction g_reactions[kMaxReactions];
 int g_reactionCount = 0;
 std::uint32_t g_reactionsPlayed = 0, g_reactionsOwn = 0, g_reactionsSkipped = 0;
 
+// Hits only our game saw (Two Become One, asked for 2026-12-31: "I don't get damaged when getting hit sometimes"). The
+// host's game decides the hits on our Sora, by its copy of us: a fraction of a second behind, it sometimes isn't where
+// we are, so our Sora flinched on our screen and lost no HP (21 of 98 in a real 3.5-hour session). Its message is nearly
+// always here before our own game lands the same hit (0.1 to 0.2 s, that session), so at our own hit we know: a host's
+// hit by the same enemy waits for its pair = that one counts, as before; none = ours counts now, by the game's own
+// rules, and the host's late one of the pair takes no HP. Each stands for one, so a combo pairs up hit by hit.
+struct HitMark {
+    std::uint64_t ms;  // 0 = free, or used up by its pair
+    std::uint16_t attacker;  // the host's number of the enemy, 0 = not known: pairs with any
+};
+HitMark g_hostHits[8] = {};  // the host's hits, as they came in
+HitMark g_ownCounted[8] = {};  // ours that counted
+bool g_countOwnHits = true;  // KH2COOP_COUNT_OWN_HITS=0: only the host's hits take HP
+std::uint32_t g_ownHitsPaired = 0, g_ownHitsCounted = 0, g_hostHitsPaired = 0;
+
+std::uint64_t SameHitMs() { return 500 + 2 * static_cast<std::uint64_t>(AvatarLinkInterpMs()); }
+
+void NoteHit(HitMark (&marks)[8], std::uint16_t attacker, std::uint64_t ms) {
+    *std::min_element(std::begin(marks), std::end(marks),  // a free place, else the oldest
+                      [](const HitMark& a, const HitMark& b) { return a.ms < b.ms; }) = {ms, attacker};
+}
+
+bool TakeHit(HitMark (&marks)[8], std::uint16_t attacker) {  // the oldest that can be the same hit, used up
+    const std::uint64_t now = GetTickCount64(), window = SameHitMs();
+    HitMark* best = nullptr;
+    for (HitMark& m : marks)
+        if (m.ms && m.ms + window >= now && (!m.attacker || !attacker || m.attacker == attacker) && (!best || m.ms < best->ms))
+            best = &m;
+    if (!best) return false;
+    best->ms = 0;
+    return true;
+}
+
+// Our own game's hit on our Sora, before its apply: does it take HP here? `pairOnly`: never (its reaction isn't played
+// either), but it still uses up the host's hit it stands for.
+bool OwnHitCounts(std::uintptr_t sora, std::uintptr_t h, bool pairOnly) {
+    if (!g_countOwnHits || !WorldSyncDropsOurHits(sora)) return false;
+    __try {
+        if ((*reinterpret_cast<const std::uint32_t*>(h + 0x18) & 2) || *reinterpret_cast<const std::uint8_t*>(h + 0x25) != 0 ||
+            *reinterpret_cast<const std::int32_t*>(h + 0x28) <= 0)
+            return false;
+        std::uint16_t inst = 0;
+        std::uintptr_t attacker = HandleToPtr(*reinterpret_cast<const std::uint32_t*>(h + 0x10));
+        const std::uint16_t net = attacker ? WorldSyncBoundTo(attacker, &inst) : 0;
+        if (!net) return false;  // not one of the host's enemies
+        if ((*reinterpret_cast<const std::uint32_t*>(sora + 0x9B8) & 4) ||
+            reinterpret_cast<bool(__fastcall*)(void*, std::uintptr_t)>(ExeBase() + game::kPlayerProtected)(nullptr, sora))
+            return false;  // it takes nothing anyway (OurHitRules)
+        if (TakeHit(g_hostHits, net)) {
+            ++g_ownHitsPaired;
+            return false;
+        }
+        if (pairOnly) return false;
+        NoteHit(g_ownCounted, net, GetTickCount64());
+        ++g_ownHitsCounted;
+        Log("own hit: %s (host#%u) hit our Sora for %d and the host's game sent no hit: it counts here (%u so far; %u came "
+            "from the host too, %u of the host's came late)", ModelOf(attacker), net,
+            *reinterpret_cast<const std::int32_t*>(h + 0x28), g_ownHitsCounted, g_ownHitsPaired, g_hostHitsPaired);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Hits we dodged on our screen (Two Become One, 2026-12-31; the other side of the above). The host's copy of us is a
+// fraction of a second behind, so an enemy can still reach it where we were. When such a hit is due here (our copy of the
+// enemy strikes now), the enemy was close in the host's game and is clearly further from our Sora than it was from the
+// copy, and our own game hasn't landed it: the hit waits kDodgeWaitMs for ours, and without one it never happened. Any
+// other hit counts at once, as before: from afar (shots, waves), by an enemy we can't tell, while a script holds us.
+enum Dodge : std::uint8_t { kNotLooked, kNear, kFar };
+constexpr float kDodgeReach = 400.0f, kDodgeApart = 120.0f;
+constexpr std::uint64_t kDodgeWaitMs = 150;
+bool g_dodgedHits = true;  // KH2COOP_DODGED_HITS=0: the host's hits always count
+std::uint32_t g_hitsDodged = 0;
+
+HitMark* UnpairedHostHit(std::uint64_t arrived, std::uint16_t enemy) {
+    for (HitMark& m : g_hostHits)
+        if (m.ms == arrived && m.attacker == enemy) return &m;
+    return nullptr;
+}
+
+// The host's pending hit i, due now: 0 = it counts, 1 = wait, 2 = dodged.
+int DodgedHit(std::uintptr_t sora, int i, std::uint64_t late) {
+    const HitFrom& from = g_pendingFrom[i];
+    if (g_pendingDodge[i] == kNear || !g_dodgedHits || !g_countOwnHits || !from.enemy || !from.reach ||
+        from.reach > kDodgeReach || g_pendingDamage[i] <= 0 ||
+        (static_cast<std::uint32_t>(g_pendingInfo[i]) & kHitInfoOnMickey))
+        return 0;
+    HitMark* mark = UnpairedHostHit(g_pendingArrived[i], from.enemy);
+    if (!mark) return 0;  // our own game landed it too
+    if (g_pendingDodge[i] == kNotLooked) {
+        g_pendingDodge[i] = kNear;
+        std::uintptr_t enemy = WorldSyncBoundActor(from.enemy, from.instance);
+        if (!enemy || !WorldSyncDropsOurHits(sora) || GrabSyncOurSoraHeld()) return 0;
+        const float *a = ActorPos(sora), *b = ActorPos(enemy);
+        const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2], apart = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(apart > from.reach + kDodgeApart)) return 0;
+        g_pendingDodge[i] = kFar;
+        Log("peer's hit (-%d) by %s (host#%u): it was %u from our copy there and is %.0f from our Sora here: it waits for "
+            "our own game's hit", g_pendingDamage[i], ModelOf(enemy), from.enemy, from.reach, apart);
+    }
+    if (late < kDodgeWaitMs) return 1;
+    mark->ms = 0;
+    ++g_hitsDodged;
+    Log("peer's hit (-%d) by host#%u was dodged on our screen: it doesn't count (%u so far)", g_pendingDamage[i], from.enemy,
+        g_hitsDodged);
+    return 2;
+}
+
 void NoteOwnPlayed(std::uint64_t ms, std::uint8_t kind) {
     *std::min_element(std::begin(g_ownPlayed), std::end(g_ownPlayed),  // a free place, else the oldest
                       [](const OwnPlayed& a, const OwnPlayed& b) { return a.ms < b.ms; }) = {ms, kind};
@@ -2134,9 +2246,11 @@ void __fastcall HookApplyHit(void* victim, void* hit) {
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
     }
+    const bool counts = own && !AvatarLinkIsHost() && !held && !moveHit && !downed && OwnHitCounts(v, h, pressed || afterReplay);
     bool send = false;
     int raw = 0;
     std::uint32_t info = 0;
+    HitFrom from {};
     HitShape shape {};
     bool standIn = v && v == MickeyOurStandIn();  // the friend's Mickey in our game: its hits are theirs too (1.116)
     if (g_forwardHits && g_active && v && (v == g_clone || standIn) && !WorldSyncHostPresent()) {
@@ -2159,12 +2273,18 @@ void __fastcall HookApplyHit(void* victim, void* hit) {
                                    attacker != *reinterpret_cast<const std::uintptr_t*>(ExeBase() + game::kListHead);
                 send = raw > 0 || knock;
                 if (send) ReadHitShape(h, shape);
+                if (send && attacker) from.enemy = WorldSyncNetIdOf(attacker, &from.instance);
+                if (from.enemy) {
+                    const float *p = ActorPos(attacker), *q = ActorPos(v);
+                    const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+                    from.reach = static_cast<std::uint16_t>(std::clamp(std::sqrt(dx * dx + dy * dy + dz * dz), 1.0f, 65535.0f));
+                }
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             send = false;
         }
     }
-    if (send && !PauseSyncPeerInMenu()) AvatarLinkSendHit(raw, 0, static_cast<int>(info), &shape);
+    if (send && !PauseSyncPeerInMenu()) AvatarLinkSendHit(raw, 0, static_cast<int>(info), &shape, from);
     // The friend's game: our Sora's hit that would take a host-run enemy to its minimum HP (TODO 1.97b; two-PC run
     // 2026-10-24, VERIFIED_OFFSETS F322: no friend hit counted on Shan-Yu at 1 HP). The game's rule (exe+0x3D3BA0) cuts
     // such a hit to leave the enemy at min + 1 unless the attack can finish (attack +0x12 bit 5) or the enemy's bits
@@ -2197,7 +2317,7 @@ void __fastcall HookApplyHit(void* victim, void* hit) {
     }
     bool whole = ClaimEnemyHit(v, h);
     g_inCopyHit = send;
-    g_ownMoveHit = moveHit;
+    g_ownMoveHit = moveHit || counts;
     std::uint32_t attackHandle = 0;
     g_hostOnlyHit = AvatarLinkIsHost() && h && ReadAny(h + 0x1C, &attackHandle) && attackHandle &&
                     MotionMirrorHostOnly(DecodeHandle(attackHandle));
@@ -3384,14 +3504,27 @@ void __fastcall HookPerEntityUpdate(void* actor) {
                 int kept = 0;
                 for (int i = 0; i < g_pendingCount; ++i) {
                     // Not yet: our copy of the host's enemy reaches this hit on our screen after the playback delay.
-                    if (now - g_pendingArrived[i] < wait) {
+                    const std::uint64_t age = now - g_pendingArrived[i];
+                    const int dodged = age < wait || g_pendingPaired[i] ? 0 : DodgedHit(a, i, age - wait);
+                    if (dodged == 2) continue;
+                    if (age < wait || dodged == 1) {
                         g_pendingDamage[kept] = g_pendingDamage[i];
                         g_pendingReact[kept] = g_pendingReact[i];
                         g_pendingInfo[kept] = g_pendingInfo[i];
                         g_pendingShape[kept] = g_pendingShape[i];
                         g_pendingArrived[kept] = g_pendingArrived[i];
                         g_pendingMark[kept] = g_pendingMark[i];
+                        g_pendingPaired[kept] = g_pendingPaired[i];
+                        g_pendingFrom[kept] = g_pendingFrom[i];
+                        g_pendingDodge[kept] = g_pendingDodge[i];
                         ++kept;
+                        continue;
+                    }
+                    if (g_pendingPaired[i]) {  // our own game's hit counted already; a throw over its flinch still plays
+                        ++g_hostHitsPaired;
+                        Log("peer's hit (-%d) takes no HP: our own game's hit of the same attack did", g_pendingDamage[i]);
+                        QueueReaction(g_pendingDamage[i], static_cast<std::uint32_t>(g_pendingInfo[i]), g_pendingShape[i],
+                                      g_pendingMark[i]);
                         continue;
                     }
                     // Our RC press came first (F871): the host's game hit our copy before it knew of the press.
@@ -3740,11 +3873,13 @@ void PuppetInit() {
         HookFunction(kRemovePlayerB, kRemovePlayerBytes, sizeof(kRemovePlayerBytes),
                      reinterpret_cast<void*>(HookRemovePlayerB), reinterpret_cast<void**>(&g_realRemovePlayerB),
                      "player removal method (same)");
+    g_countOwnHits = EnvInt("KH2COOP_COUNT_OWN_HITS", 1) != 0;
+    g_dodgedHits = EnvInt("KH2COOP_DODGED_HITS", 1) != 0;
     g_targetScan = EnvInt("KH2COOP_TARGET_SCAN", 0) == 1;
     if (g_cloneTarget) Log("puppet: clone target experiment on (%d extra callers skipped)", g_skipCount);
 }
 
-void PuppetOnPeerHit(int damage, int react, int info, const HitShape& shape, std::uint32_t mark) {
+void PuppetOnPeerHit(int damage, int react, int info, const HitShape& shape, std::uint32_t mark, HitFrom from) {
     if (!g_forwardHits || damage < 0) return;  // 0: a knock-back alone
     if (g_pendingCount < kMaxPendingHits) {
         g_pendingDamage[g_pendingCount] = damage;
@@ -3753,6 +3888,15 @@ void PuppetOnPeerHit(int damage, int react, int info, const HitShape& shape, std
         g_pendingShape[g_pendingCount] = shape;
         g_pendingArrived[g_pendingCount] = GetTickCount64();
         g_pendingMark[g_pendingCount] = mark;
+        g_pendingPaired[g_pendingCount] = false;
+        g_pendingFrom[g_pendingCount] = from;
+        g_pendingDodge[g_pendingCount] = kNotLooked;
+        if (damage > 0 && !(static_cast<std::uint32_t>(info) & kHitInfoOnMickey)) {
+            if (TakeHit(g_ownCounted, from.enemy))
+                g_pendingPaired[g_pendingCount] = true;
+            else
+                NoteHit(g_hostHits, from.enemy, g_pendingArrived[g_pendingCount]);
+        }
         ++g_pendingCount;
     }
 }

@@ -59,7 +59,7 @@ void PuppetFrame();                      // from OnFrame: staleness and logging
 // The peer reports our player was hit in their game; `info` = the hit's details from the game's hit apply (0 = none),
 // for our own protection and survive rules; `shape` = for playing its reaction on our Sora; `mark` = the host's
 // ReactionSyncHitMark for it (TODO 1.395).
-void PuppetOnPeerHit(int damage, int react, int info, const HitShape& shape, std::uint32_t mark);
+void PuppetOnPeerHit(int damage, int react, int info, const HitShape& shape, std::uint32_t mark, HitFrom from);
 // The peer healed our player (Cure in range / item on our copy); info = the item (puppet.cpp ItemInfo), 0 for a Cure.
 void PuppetOnPeerHeal(int percent, int source, int info);
 // The game's SetMotion on `actor`: over `blend` frames, from frame `start` of the motion (default: at once, from 0).
