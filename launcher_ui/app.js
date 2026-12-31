@@ -182,6 +182,7 @@ function applyState(s) {
   ub.classList.toggle("hidden", !s.update.shown);
   if (s.update.shown) $("#updateText").textContent = s.update.text.replace(/^✦\s*/, "");
   $("#updateBtn").classList.toggle("hidden", !/click Install/.test(s.update.text));
+  if (s.update.tag && s.update.tag !== newsTag) { newsTag = s.update.tag; loadNews(); }   // (its patch notes too)
 
   // log
   if (s.log.length) {
@@ -223,6 +224,7 @@ function patchNotes(body) {
   return lists.length ? lists : text.length ? [{ head: "", items: text.slice(0, 2) }] : [];
 }
 
+let newsTag = null;   // the update the news cards were last loaded for
 async function loadNews() {
   const items = await api.news();
   const box = $("#news");

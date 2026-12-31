@@ -192,8 +192,7 @@ class WebLauncher(L.Launcher):
         self.install_text, self.install_frac = "", 0.0
         self._sync_role()
         self.root.after(200, self.tick)
-        if L.GITHUB_REPO and s.get("check_updates", True):
-            threading.Thread(target=self._check_update, daemon=True).start()
+        self._auto_check()
 
     # --- what the Tk version drew -------------------------------------------------------------------------------
     def write(self, text):

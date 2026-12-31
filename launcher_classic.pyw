@@ -49,9 +49,10 @@ S_INFO  = "#c8a040"
 S_ERR   = "#c03020"
 
 # Auto-update: set to your GitHub username/repo (e.g. "user/kh2coop") to enable, or leave "" to disable.
-# The launcher checks for a new release on startup and offers a one-click download + install.
+# The launcher checks for a new release (at startup, then every UPDATE_EVERY seconds) and offers a one-click download + install.
 # Releases should be a .zip with the kh2coop files at the root (same layout as the kh2coop folder here).
 GITHUB_REPO = "Nitro1417/Two-Become-One-KH2-Multiplayer"
+UPDATE_EVERY = 600   # seconds between the update checks of an open launcher (GitHub allows 60 requests an hour)
 
 
 def python_exe():
@@ -425,8 +426,7 @@ class Launcher:
         self._sync_role()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(200, self.tick)
-        if GITHUB_REPO and self.settings.get("check_updates", True):
-            threading.Thread(target=self._check_update, daemon=True).start()
+        self._auto_check()
 
     # --- style -------------------------------------------------------------------------------------------
     def _setup_style(self):
@@ -1097,7 +1097,7 @@ class Launcher:
         # ── APP ─────────────────────────────────────────────────────────────
         divider()
         sec_lbl("APP")
-        self._kh_check(w, "Check for updates on startup", self.check_updates)
+        self._kh_check(w, "Check for updates automatically", self.check_updates)
 
     def _build_log(self, p):
         logf = ttk.Frame(p)
@@ -1143,6 +1143,13 @@ class Launcher:
         self.status_label.configure(fg=color)
 
     # --- auto-update --------------------------------------------------------------------------------------
+    def _auto_check(self):
+        """Looks for an update now and again every UPDATE_EVERY seconds, so the banner also shows in a launcher that
+        stays open. Not while an update installs, or waits for the end of the game to restart."""
+        if GITHUB_REPO and self.check_updates.get() and not getattr(self, "_updating", False):
+            threading.Thread(target=self._check_update, daemon=True).start()
+        self.root.after(UPDATE_EVERY * 1000, self._auto_check)
+
     def _check_update(self, asked=False):
         """Looks for a newer release: the banner shows if there is one. asked = the menu's "Check for updates", which
         says the result either way. The project folder (git) is never updated: a release would overwrite the source."""
@@ -1177,7 +1184,7 @@ class Launcher:
 
     def _show_update_banner(self):
         tag, dl_url = getattr(self, "_update_info", (None, None))
-        if not tag:
+        if not tag or getattr(self, "_updating", False):   # (a check that ended after Install was pressed)
             return
         self._update_lbl.configure(text=f"  \u2726 Update available: {tag}  \u2014  click Install to download")
         self._update_banner.pack(fill="x", padx=0, pady=0)
@@ -1191,6 +1198,7 @@ class Launcher:
         if not dl_url:
             self.write(f"Update {tag}: no .zip asset found in the GitHub release")
             return
+        self._updating = True
         self._update_lbl.configure(text=f"  Downloading {tag}...")
         self.root.update_idletasks()
         threading.Thread(target=self._download_update, args=(tag, dl_url), daemon=True).start()
@@ -1230,7 +1238,9 @@ class Launcher:
             else:
                 self.root.after(0, lambda: self._restart_when_idle(tag))
         except Exception as e:
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Update failed: {e}"))
+            text = f"  Update failed: {e}"   # (e is gone by the time the lambda runs)
+            self.root.after(0, lambda: self._update_lbl.configure(text=text))
+            self._updating = False   # (the next check offers it again)
 
     def _restart_when_idle(self, tag):
         """After an update: close and open again as the new version, but not in the middle of a game or a lobby."""
