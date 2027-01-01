@@ -182,7 +182,7 @@ class WebLauncher(L.Launcher):
         self.role_from_character()
         self.kh1_camera = Var(value=s.get("kh1_camera", True))
         self.mods, self.mods_looking, self.mods_checked, self.mods_fetched = None, False, 0.0, False   # (_mods_card)
-        self.mod_waiting, self.mod_open, self.mod_frac = None, False, 0.0
+        self.mod_waiting, self.mod_open, self.mod_frac, self.mod_busy, self.mod_file = None, False, 0.0, None, None
         self.status = Var(value="Ready to play")
         self.status_color, self.note_color = "info", "info"
         self.lobby_btn, self.ready_btn, self.leave_btn = Widget("Host lobby"), Widget("Ready", True), Widget("Leave", True)
@@ -260,30 +260,53 @@ class WebLauncher(L.Launcher):
         left = [m for m in self.mods or () if m[0] == self.mod_waiting or m[0] not in self.settings.get("kh1_mods_no", ())]
         if not left:
             return None
-        key, name, why, _ = next((m for m in left if m[0] == self.mod_waiting), left[0])
+        now = self.mod_busy or self.mod_waiting
+        key, name, why, _ = next((m for m in left if m[0] == now), left[0])
         return {"name": name, "why": why, "left": len(left), "waiting": key == self.mod_waiting,
-                "done": round(self.mod_frac, 2) if key == self.mod_waiting else 0}
+                "done": round(self.mod_frac, 2) if key == self.mod_busy else 0}
 
     def _mods_look(self):
-        """(background thread) Gets what it can get, and sees what is missing."""
-        missing, say, waiting, fetched, gone = [], [], self.mod_waiting, self.mods_fetched, False
+        """(background thread) Gets what it can get, takes what the player has downloaded already, and sees what is missing."""
+        missing, say, waiting, fetched, gone, status = [], [], self.mod_waiting, self.mods_fetched, False, None
+        picked, self.mod_file = self.mod_file, None
         try:
             import installer
             import kh1_mode
             game = L.find_game_dir(self.settings.get("game_dir", ""))
             openkh = installer.openkh_folder(game) if game else None
-            if openkh and hasattr(kh1_mode, "NEXUS") and not L.game_running(exe=L.KH1_EXE):   # (a running game holds its files)
+            if openkh and hasattr(kh1_mode, "NEXUS") and L.game_running(exe=L.KH1_EXE):   # (a running game holds its files)
+                missing, self.mod_file = list(self.mods or ()), picked
+                if waiting or picked:
+                    status = ("Close KH1: then the launcher puts the mod in", L.S_WARN)
+            elif openkh and hasattr(kh1_mode, "NEXUS"):
                 if not fetched:
                     got, wrong = kh1_mode.get_mods(openkh, game, self.kh1_camera.get())
                     say += [f"KH1: {name} is in" for name in got] + [f"KH1: {w}" for w in wrong]
                     fetched = not wrong
-                if waiting and not kh1_mode.has_mod(waiting, openkh, game):
+                if picked:
                     def progress(frac):
-                        self.mod_frac = frac
-                    if not kh1_mode.take_mod(waiting, openkh, game, progress=progress) and self.mod_open:
-                        self.mod_open = False
-                        page = next(m[3] for m in kh1_mode.NEXUS if m[0] == waiting)
-                        self.root.after(0, lambda: self.open_page(page))
+                        self.mod_busy, self.mod_frac = waiting, frac
+                    try:
+                        if not kh1_mode.take_file(picked, openkh, game, progress):
+                            status = ("That file isn't one of these mods: pick the one you downloaded from Nexus", L.S_ERR)
+                    except Exception as e:
+                        status = (str(e), L.S_ERR)
+                for key, name, _, page in kh1_mode.NEXUS:   # (without a click too: who has the download wants the mod)
+                    if kh1_mode.has_mod(key, openkh, game) or key != waiting and key in self.settings.get("kh1_mods_no", ()):
+                        continue
+
+                    def progress(frac, key=key):
+                        self.mod_busy, self.mod_frac = key, frac
+                    try:
+                        if kh1_mode.take_mod(key, openkh, game, progress=progress):
+                            say.append(f"KH1: {name} is in")
+                        elif key == waiting and self.mod_open:
+                            self.mod_open = False
+                            self.root.after(0, lambda page=page: self.open_page(page))
+                    except Exception as e:
+                        if key == waiting:
+                            raise
+                        say.append(f"KH1: {name}: {e}")
                 missing = [m for m in kh1_mode.NEXUS if not kh1_mode.has_mod(m[0], openkh, game)]
                 gone = bool(waiting) and all(m[0] != waiting for m in missing)
         except Exception as e:
@@ -292,10 +315,13 @@ class WebLauncher(L.Launcher):
                 missing, gone = list(self.mods or ()), True   # (not again and again: the card offers it once more)
 
         def done():
+            self.mod_busy, self.mod_frac = None, 0.0
             for line in say:
                 self.write(line)
+            if status:
+                self.set_status(*status)
             if gone and self.mod_waiting == waiting:
-                self.mod_waiting, self.mod_frac = None, 0.0
+                self.mod_waiting = None
                 if any(m[0] == waiting for m in missing):
                     self.set_status(say[-1][5:], L.S_ERR)
                 else:
@@ -309,6 +335,18 @@ class WebLauncher(L.Launcher):
         key = self.mod_waiting or next((m[0] for m in self.mods or () if m[0] not in no), None)
         if key:
             self.mod_waiting, self.mod_open, self.mods_checked = key, True, 0.0   # (the page opens if it isn't in Downloads yet)
+
+    def pick_mod(self):
+        """Choose file, on the card: wherever the download is, whatever it is called."""
+        res = window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Downloaded mod (*.zip;*.rar;*.7z;*.kh1pcpatch)",)) if window else None
+        if res:
+            self.take_picked(res[0] if isinstance(res, (list, tuple)) else res)
+
+    def take_picked(self, path):
+        import kh1_mode
+        if not hasattr(kh1_mode, "take_file"):
+            return self.set_status("Update KH1 first: Check for updates in the arrow menu", L.S_ERR)
+        self.mod_file, self.mods_checked = path, 0.0
 
     def open_page(self, url):
         os.startfile(url)
@@ -345,7 +383,16 @@ class WebLauncher(L.Launcher):
         super().finished()
 
     def _dll_launch(self, game_dir):
-        """PLAY (background thread)."""
+        """PLAY (background thread). Whatever goes wrong, the button comes back and says so."""
+        try:
+            self._launch(game_dir)
+        except Exception as e:
+            self.solo = False
+            msg = f"Couldn't start: {e}"
+            self.root.after(0, lambda: (self.write(msg), self.set_status(msg, L.S_ERR),
+                                        self.start_btn.configure(state="normal")))
+
+    def _launch(self, game_dir):
         if not self.kh1():
             if L.game_running(exe=L.KH1_EXE):   # (both use the same ports)
                 msg = "Close KH1 first, then press Play"
@@ -595,6 +642,8 @@ class Api:
               "check": app.check_for_updates, "getmod": app.get_mod, "nomod": app.no_mod, "kh1mods": app.ask_mods_again}.get(name)
         if fn:
             on_loop(fn)
+        elif name == "pickmod":
+            threading.Thread(target=app.pick_mod, daemon=True).start()   # (dialog)
         elif name == "folder":
             threading.Thread(target=app.pick_game, daemon=True).start()   # (dialog: not on the page's thread)
 

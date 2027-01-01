@@ -94,11 +94,12 @@ function showMods() {
   $("#modTitle").textContent = busy ? `Putting in ${mod.name}: ${Math.round(mod.done * 100)}%`
     : mod.waiting ? `Download ${mod.name}` : `Get ${mod.name}` + (mod.left > 1 ? ` (${mod.left} mods left)` : "");
   $("#modSub").textContent = mod.waiting
-    ? "On the Nexus page: Manual download, then Slow download. The launcher does the rest."
+    ? "On Nexus: Manual download, then Slow download. Have it already? Choose the file."
     : mod.why;
-  $("#modGet").textContent = mod.waiting ? "Open page again" : "Get it";
+  $("#modGet").textContent = mod.waiting ? "Open page" : "Get it";
   $("#modNo").textContent = mod.waiting ? "Cancel" : "No thanks";
-  $("#modGet").disabled = $("#modNo").disabled = busy;
+  $("#modPick").classList.toggle("hidden", !mod.waiting);
+  $("#modGet").disabled = $("#modNo").disabled = $("#modPick").disabled = busy;
 }
 
 // The version badge and the patch notes are the picked game's: KH1 and KH2 have their own releases
@@ -139,6 +140,7 @@ $("#lobbyBtn").addEventListener("click", () => act("lobby"));
 $("#readyBtn").addEventListener("click", () => act("ready"));
 $("#leaveBtn").addEventListener("click", () => act("leave"));
 $("#modGet").addEventListener("click", () => act("getmod"));
+$("#modPick").addEventListener("click", () => act("pickmod"));
 $("#modNo").addEventListener("click", () => act("nomod"));
 $("#updateBtn").addEventListener("click", () => act("update"));
 $("#pickFolder").addEventListener("click", () => act("folder"));

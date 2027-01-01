@@ -55,7 +55,8 @@ def updates(tmp, app):
                 z.writestr(name, text)
         return b.getvalue()
     sites = {"kh2": ("v9.0.0", pack({"TwoBecomeOne/main.py": "new kh2", "TwoBecomeOne/dll/out/kh2coop.dll": "new kh2 dll"})),
-             "kh1": ("v0.2.0", pack({"kh1/kh1_mode.py": "new kh1", "kh1/kh1coop.dll": "new kh1 dll", "kh1/../../out.txt": "no"}))}
+             "kh1": ("v0.2.0", pack({"kh1/kh1_mode.py": "new kh1", "kh1/kh1coop.dll": "new kh1 dll", "kh1/../../out.txt": "no",
+                                        "kh1/kh1_just_in.py": "here = True"}))}
     L.GITHUB_REPO, L.KH1_REPO = "me/kh2", "me/kh1"
 
     def urlopen(req, timeout=0):
@@ -100,7 +101,17 @@ def updates(tmp, app):
         check(app._install_state()["needed"] and app.install_todo == ["kh1"], "picking KH1 without its files: INSTALL")
         app._dll_launch(os.path.join(tmp, "game"))
         check("press INSTALL" in app.status.get(), "PLAY without its files says so")
+        sys.path.insert(0, os.path.join(tmp, "kh1"))   # (as launcher.pyw at its start, before there is such a folder)
+        found = lambda: importlib.util.find_spec("kh1_just_in") is not None
+        before = found()
         check(app._get_kh1(lambda *a: None) is None and L.kh1_installed(), "INSTALL downloads KH1's newest release")
+        check(not before and found(), "PLAY finds those files without a restart of the launcher")
+        sys.path.remove(os.path.join(tmp, "kh1"))
+        app.start_btn.configure(state="disabled")
+        real_folder, L.kh1_installed = L.kh1_installed, lambda: 1 / 0
+        app._dll_launch(os.path.join(tmp, "game"))
+        L.kh1_installed = real_folder
+        check(not app.start_btn.disabled and "Couldn't start" in app.status.get(), "whatever goes wrong, PLAY comes back and says what")
         shutil.rmtree(os.path.join(tmp, "kh1"))
         del sites["kh1"]
         check("no release" in app._get_kh1(lambda *a: None), "no KH1 release yet: it says so")
@@ -127,6 +138,9 @@ def main():
     os.makedirs(loads)
     os.makedirs(os.path.dirname(face))
     kh1_mode.downloads = lambda: loads
+    desk = os.path.join(tmp, "Desktop")
+    os.makedirs(desk)
+    kh1_mode.desktop = lambda: desk
     check(not kh1_mode.take_kairi_face(openkh) and not os.path.exists(face), "without Playable Kairi: nothing to take")
     open(os.path.join(loads, "a Kairi half downloaded.zip"), "wb").write(b"PK\3\4 no more")
     patch = os.path.join(tmp, "Kairi.kh1pcpatch")
@@ -248,6 +262,53 @@ def main():
     check(card() == {} and json.load(open(L.SETTINGS))["kh1_mods_no"] == ["hd"], "No thanks is remembered")
     api.action("kh1mods")
     check(card()["name"] == "HD textures", "the arrow menu asks again")
+
+    # Who has the files already isn't asked for them
+    mark, reform = os.path.join(pictures, kh1_mode.HD_MARK), [os.path.join(dll, f) for f in kh1_mode.REFORM_NEEDS]
+    def without():
+        kh1_mode._not_it.clear()
+        for f in [mark] + reform:
+            if os.path.exists(f):
+                os.remove(f)
+    zipped = os.path.join(loads, "HD Textures 3.0 (STEAM)-4.zip")
+    critical = os.path.join(loads, "ReFormDifficulty 346.zip")
+    without()
+    shutil.copy(os.path.join(tmp, "hd.zip"), zipped)
+    check(card() == {} and os.path.exists(mark) and all(map(os.path.exists, reform)) and app.mod_waiting is None and len(pages) == 1,
+          "both already in Downloads, nothing pressed (the launcher was reopened): both are put in, nothing is asked")
+    without()
+    with zipfile.ZipFile(zipped) as z:
+        z.extractall(os.path.join(loads, "HD Textures 3.0 (STEAM)-4"))
+    with zipfile.ZipFile(critical) as z:
+        z.extractall(os.path.join(desk, "ReFormDifficulty"))
+    os.remove(zipped)
+    os.rename(critical, os.path.join(tmp, "odd name.zip"))
+    check(card() == {} and os.path.exists(mark) and all(map(os.path.exists, reform)), "unpacked by hand, on the Desktop too: taken as well")
+    shutil.rmtree(os.path.join(loads, "HD Textures 3.0 (STEAM)-4"))
+    shutil.rmtree(os.path.join(desk, "ReFormDifficulty"))
+    without()
+    for f in kh1_mode.REFORM_NEEDS:
+        open(os.path.join(game, f), "w").write("by hand")
+    check(kh1_mode.has_mod("critical", openkh, game) and card()["name"] == "HD textures", "Critical mode put in the game's folder by hand counts")
+    for f in kh1_mode.REFORM_NEEDS:
+        os.remove(os.path.join(game, f))
+    check(card()["name"] == "Critical mode", "without it: asked")
+    app.take_picked(os.path.join(tmp, "odd name.zip"))
+    check(card()["name"] == "HD textures" and all(map(os.path.exists, reform)), "Choose file: any place and name")
+    app.take_picked(os.path.join(tmp, "hd.zip"))
+    check(card() == {} and os.path.exists(mark), "Choose file: the textures too")
+    os.remove(mark)
+    open(os.path.join(tmp, "other.zip"), "w").write("not a zip")
+    app.take_picked(os.path.join(tmp, "other.zip"))
+    check(card()["name"] == "HD textures" and "isn't one of these" in app.status.get(), "Choose file: a wrong one is said so")
+    really, L.game_running = L.game_running, lambda *a, **k: True
+    app.take_picked(os.path.join(tmp, "hd.zip"))
+    check(card()["name"] == "HD textures" and "Close KH1" in app.status.get() and not os.path.exists(mark), "while KH1 runs: it says to close it")
+    L.game_running = really
+    check(card() == {} and os.path.exists(mark), "then it is put in")
+    os.remove(mark)
+    shutil.copy(os.path.join(tmp, "odd name.zip"), critical)
+    card()
     api.action("getmod")
     card()
     api.action("nomod")

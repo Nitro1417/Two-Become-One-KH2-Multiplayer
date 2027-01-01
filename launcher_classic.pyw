@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.13"
+VERSION = "1.0.14"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
@@ -183,6 +183,8 @@ def install_release(game, tag, url):
         os.remove(tmp)
     with open(os.path.join(folder, "version.txt"), "w", encoding="utf-8") as f:
         f.write(tag)
+    import importlib
+    importlib.invalidate_caches()   # (Python remembers that kh1 wasn't there when we started: PLAY couldn't import it)
 
 
 def remove_old_files(folder):
