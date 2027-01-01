@@ -8,6 +8,7 @@ Steps, each skipped when it's already in place (players with their own OpenKH ke
   setup     the wizard's saved settings (PC edition, game folder, data folder, KH2 only), through okhbuild --setup
   extract   the wizard's 'Extract game data' for KH2 (OpenKH's own extractor, through okhbuild --extract): slow, once
   roxas     the Roxas model mod (GeminiHero/Roxas-Complete-OpenKH) from GitHub, into OpenKH's mods folder
+KH1 (game="kh1") needs only openkh and panacea: its DLL works on the game as it is.
 The DLL mod, the title labels and the Build come after, from the launcher's DLL mode as before (dll_mode.install).
 """
 import glob
@@ -79,8 +80,11 @@ def panacea_ok(game_dir, openkh):
     return openkh_folder(game_dir) == openkh
 
 
-def missing(game_dir):
+def missing(game_dir, game="kh2"):
     """The steps still to do, in order."""
+    if game == "kh1":
+        openkh = openkh_folder(game_dir)
+        return ["openkh", "panacea"] if not openkh else [] if panacea_ok(game_dir, openkh) else ["panacea"]
     todo = []
     if not has_dotnet():
         todo.append("dotnet")
@@ -222,9 +226,9 @@ DO = {"dotnet": do_dotnet, "openkh": do_openkh, "panacea": do_panacea, "setup": 
       "roxas": do_roxas}
 
 
-def install(game_dir, report):
+def install(game_dir, report, game="kh2"):
     """Run every missing step. report(text, fraction 0..1 of the whole install). Returns None, or why it stopped."""
-    steps = missing(game_dir)
+    steps = missing(game_dir, game)
     # the extraction is most of the time: weigh it so the bar moves evenly
     weight = {s: (8 if s == "extract" else 2 if s in ("openkh", "dotnet") else 1) for s in steps}
     total, done = sum(weight.values()) or 1, 0

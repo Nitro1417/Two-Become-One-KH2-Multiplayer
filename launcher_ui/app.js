@@ -37,37 +37,79 @@ $$(".nav-item").forEach((b) => b.addEventListener("click", () => show(b.dataset.
 function set(key, value) { cfg[key] = value; api.set(key, value); render(); }
 
 // Through a Steam friend (Steam version only), not a lobby code
-const steamOn = () => cfg.dll_mode !== false && !!cfg.steam_ok && cfg.conn !== "code";
+let kh2Connection = null;
+const kh1 = () => cfg.game === "kh1";
+const inGameDll = () => kh1() || cfg.dll_mode !== false;   // KH1 has no classic co-op
+const character = () => (kh1() ? cfg.play_as_kh1 : cfg.play_as) || "sora";
+const NAMES = { sora: "Sora", roxas: "Roxas", riku: "Riku", kairi: "Kairi" };
+const steamOn = () => inGameDll() && !!cfg.steam_ok && cfg.conn !== "code";
 
 function render() {
-  const dll = cfg.dll_mode !== false;
-  if (dll) { cfg.role = cfg.play_as === "roxas" ? "join" : "host"; cfg.local_mode = false; }
+  const dll = inGameDll(), one = kh1();
+  // KH1 sets these two for itself: KH2 (its classic mode) gets its own back
+  if (one && !kh2Connection) kh2Connection = { role: cfg.role, local_mode: cfg.local_mode };
+  if (!one && kh2Connection) { Object.assign(cfg, kh2Connection); kh2Connection = null; }
+  if (dll) { cfg.role = character() === "sora" ? "host" : "join"; cfg.local_mode = false; }
   $$(".py-only").forEach((e) => e.classList.toggle("hidden", dll));
-  $$(".dll-only").forEach((e) => e.classList.toggle("hidden", !dll));
+  $$(".dll-only").forEach((e) => e.classList.toggle("hidden", !dll || (one && e.classList.contains("kh2-only"))));
+  $$(".kh1-only").forEach((e) => e.classList.toggle("hidden", !one));
+  showFace();
+  $$(".kh2-only:not(.dll-only)").forEach((e) => e.classList.toggle("hidden", one));
+  $$("#segGame button").forEach((b) => b.classList.toggle("active", b.dataset.v === (one ? "kh1" : "kh2")));
+  $("#eyebrow").textContent = (one ? "Kingdom Hearts Final Mix" : "Kingdom Hearts II Final Mix") + " \u00b7 Online Co-op";
   const steam = steamOn();
   $$(".steam-only").forEach((e) => e.classList.toggle("hidden", !steam));
   $$(".code-only").forEach((e) => e.classList.toggle("hidden", steam));
   $("#lobbyLabel").textContent = steam ? "Play together" : "Lobby";
   $$("#segHow button").forEach((b) => b.classList.toggle("active", b.dataset.v === (steam ? "steam" : "code")));
+  const load = one ? "Load your save" : "Load your save with <b>LOAD (CO-OP)</b>";
   $("#steamSteps").innerHTML = (cfg.role === "join"
     ? ["Press <b>PLAY</b> and wait for the title screen",
        "Once your friend has loaded their save, right-click them in Steam and pick <b>Join Game</b>",
-       "Load your save with <b>LOAD (CO-OP)</b>"]
+       load]
     : ["Press <b>PLAY</b>",
-       "Load your save with <b>LOAD (CO-OP)</b>",
+       load,
        "Your friend presses PLAY, then picks <b>Join Game</b> on you in Steam"]).map((t) => `<li>${t}</li>`).join("");
-  $$(".char small").forEach((e) => { e.textContent = dll ? e.dataset.dll : e.dataset.py; });
+  $$(".char[data-char] small").forEach((e) => { e.textContent = dll ? e.dataset.dll : e.dataset.py; });
   $("#modeItem").textContent = dll ? "Use classic co-op (old)" : "Use in-game co-op (new)";
-  $("#tagline").textContent = dll ? "The host plays Sora, the friend plays Roxas. Same world, same enemies, shared progress."
+  $("#tagline").textContent = one ? "The host plays Sora, the friend plays Riku or Kairi. Share the story, fights, items and summons. Early version."
+    : dll ? "The host plays Sora, the friend plays Roxas. Same world, same enemies, shared progress."
     : "Classic co-op. One plays Sora, the other plays Roxas.";
-  $$(".char").forEach((b) => b.classList.toggle("active", b.dataset.char === cfg.play_as));
+  $$(".char[data-char]").forEach((b) => b.classList.toggle("active", b.dataset.char === cfg.play_as));
+  $$(".char[data-kh1]").forEach((b) => b.classList.toggle("active", b.dataset.kh1 === character()));
   $$("#segConn button").forEach((b) => b.classList.toggle("active", b.dataset.v === (cfg.local_mode ? "local" : "online")));
   $$("#segRole button").forEach((b) => b.classList.toggle("active", b.dataset.v === cfg.role));
   $$(".toggle input").forEach((i) => { i.checked = !!cfg[i.dataset.key]; });
   $("#adoptRow").classList.toggle("disabled", !(cfg.role === "join" && cfg.share));
+  showVersion();
+  if (newsFor !== cfg.game) loadNews();
 }
 
-$$(".char").forEach((b) => b.addEventListener("click", () => set("play_as", b.dataset.char)));
+// Kairi's drawn face: the player downloads it from its maker's page, the launcher picks it up
+function showFace() {
+  const face = kh1() && last.face;
+  $("#faceCard").classList.toggle("hidden", !face);
+  if (!face) return;
+  const waiting = face === "waiting";
+  $("#faceTitle").textContent = waiting ? "Waiting for your download" : "Optional: Kairi's drawn face";
+  $("#faceSub").textContent = waiting
+    ? "On the Nexus page: sign in, Manual download, Slow download. Save it to Downloads; the rest is automatic."
+    : "For her HP gauge, from Napstio's Playable Kairi. It's a free download on Nexus.";
+  $("#faceGet").textContent = waiting ? "Open page again" : "Get it";
+  $("#faceNo").textContent = waiting ? "Cancel" : "No thanks";
+}
+
+// The version badge and the patch notes are the picked game's: KH1 and KH2 have their own releases
+let newsFor = null, kh1Version = "";
+function showVersion() {
+  $("#ver").textContent = kh1() ? "KH1 " + (kh1Version || "not installed") : "v" + (cfg.version_txt || cfg.version).replace(/^v/, "");
+}
+
+$$(".char[data-char]").forEach((b) => b.addEventListener("click", () => set("play_as", b.dataset.char)));
+$$(".char[data-kh1]").forEach((b) => b.addEventListener("click", () => set("play_as_kh1", b.dataset.kh1)));
+$$("#segGame button").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.v !== (cfg.game || "kh2")) set("game", b.dataset.v);
+}));
 $$("#segConn button").forEach((b) => b.addEventListener("click", () => set("local_mode", b.dataset.v === "local")));
 $$("#segHow button").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.v === "steam" && !cfg.steam_ok) { toast("Steam friends need the Steam version of the game"); return; }
@@ -94,6 +136,8 @@ $("#playBtn").addEventListener("click", () => {
 $("#lobbyBtn").addEventListener("click", () => act("lobby"));
 $("#readyBtn").addEventListener("click", () => act("ready"));
 $("#leaveBtn").addEventListener("click", () => act("leave"));
+$("#faceGet").addEventListener("click", () => act("face"));
+$("#faceNo").addEventListener("click", () => act("noface"));
 $("#updateBtn").addEventListener("click", () => act("update"));
 $("#pickFolder").addEventListener("click", () => act("folder"));
 $("#moreBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#moreMenu").classList.toggle("hidden"); });
@@ -104,6 +148,7 @@ $$("#moreMenu button").forEach((b) => b.addEventListener("click", () => {
     toast(cfg.dll_mode ? "In-game co-op (new)" : "Classic co-op (old): both players must use it");
     return;
   }
+  if (b.dataset.act === "solo" && last.install && last.install.needed) { toast("Press INSTALL first"); return; }
   act(b.dataset.act);
   if (b.dataset.act !== "folder") show(b.dataset.act === "unpatch" ? "log" : "home");
 }));
@@ -114,7 +159,7 @@ $("#copyLog").addEventListener("click", () => navigator.clipboard.writeText($("#
 $("#discordBtn").addEventListener("click", () => api.open_url(cfg.discord));
 $("#discordCard").addEventListener("click", () => api.open_url(cfg.discord));
 $("#githubBtn").addEventListener("click", () => api.open_url("https://github.com/" + cfg.repo));
-$("#allNews").addEventListener("click", () => api.open_url("https://github.com/" + cfg.repo + "/releases"));
+$("#allNews").addEventListener("click", () => api.open_url("https://github.com/" + (kh1() ? cfg.kh1_repo : cfg.repo) + "/releases"));
 $("#makeShortcut").addEventListener("click", async () => {
   toast((await api.make_shortcut()) ? "Shortcut added to your desktop" : "Couldn't make the shortcut");
 });
@@ -130,6 +175,9 @@ function btn(el, w) {
 
 function applyState(s) {
   last = s;
+  if (s.game && s.game !== cfg.game && cfg.game === applyState.game) { cfg.game = s.game; render(); }   // (it said no)
+  applyState.game = cfg.game;
+  $$("#segGame button").forEach((b) => { b.disabled = s.busy || !!(s.install || {}).busy || !!s.start.disabled; });
   // play button
   const play = $("#playBtn");
   play.classList.toggle("stop", s.busy);
@@ -148,9 +196,10 @@ function applyState(s) {
       $("#statusDot").className = "status-dot warn";
       $("#installFill").style.width = Math.round(inst.frac * 100) + "%";
     } else if (inst.noGame) {
-      $("#statusText").textContent = "KH2 not found: pick its folder in Settings";
+      $("#statusText").textContent = "Game not found: pick its folder in Settings";
     } else if (s.statusColor !== "err") {
-      $("#statusText").textContent = "First time: INSTALL sets up everything (OpenKH, the mods, the game files)";
+      $("#statusText").textContent = kh1() ? "First time: INSTALL sets up OpenKH, which loads the co-op"
+        : "First time: INSTALL sets up everything (OpenKH, the mods, the game files)";
     }
   }
 
@@ -171,11 +220,14 @@ function applyState(s) {
     el.classList.toggle("here", !!text && !/not (in the lobby|joined)/.test(text));
     el.classList.toggle("ready", /\(ready\)/.test(text || ""));
   };
-  pl($("#pMe"), s.lobbyMe, "You: " + (cfg.name || "Player") + " as " + (cfg.play_as === "roxas" ? "Roxas" : "Sora"));
+  pl($("#pMe"), s.lobbyMe, "You: " + (cfg.name || "Player") + " as " + NAMES[character()]);
   pl($("#pPeer"), s.lobbyPeer, "Friend: waiting for the lobby");
   const note = $("#lobbyNote");
   note.textContent = s.lobbyNote || (s.inLobby ? "" : "Both open the lobby, press Ready, and the game starts for both at once.");
   note.className = "note code-only " + (s.lobbyNote ? s.noteColor : "") + (steamOn() ? " hidden" : "");
+
+  showFace();
+  if (s.kh1Version !== undefined && s.kh1Version !== kh1Version) { kh1Version = s.kh1Version; showVersion(); }
 
   // update banner
   const ub = $("#updateBanner");
@@ -226,7 +278,9 @@ function patchNotes(body) {
 
 let newsTag = null;   // the update the news cards were last loaded for
 async function loadNews() {
-  const items = await api.news();
+  const game = newsFor = cfg.game;
+  const items = await api.news(game);
+  if (game !== newsFor) return;   // (the other game was picked in the meantime)
   const box = $("#news");
   if (!items || !items.length) {
     box.innerHTML = `<div class="news-card"><h3>No patch notes yet</h3><p>Releases on GitHub show up here.</p></div>`;
@@ -249,15 +303,13 @@ async function loadNews() {
 async function boot(a) {
   api = a;
   cfg = await api.init();
-  $("#ver").textContent = "v" + (cfg.version_txt || cfg.version).replace(/^v/, "");
   $$(".name-input").forEach((i) => { i.value = cfg.name || ""; });
   $("#codeInput").value = (cfg.code || "").slice(0, 4);
   $("#addrInput").value = cfg.address || "";
   $("#gameDir").textContent = cfg.game_dir || "Not found: press Change and pick the game's folder";
-  $("#about").textContent = `Two Become One ${cfg.version_txt || "v" + cfg.version} · KH2 Final Mix co-op · github.com/${cfg.repo} · Character portraits by xFenrir (Instagram)`;
+  $("#about").textContent = `Two Become One ${cfg.version_txt || "v" + cfg.version} · KH1 and KH2 Final Mix co-op · github.com/${cfg.repo} (KH2, launcher) · github.com/${cfg.kh1_repo} (KH1) · Character portraits by xFenrir (Instagram)`;
   render();
   poll();
-  loadNews();
 }
 
 window.addEventListener("pywebviewready", () => boot(window.pywebview.api));
@@ -270,10 +322,10 @@ setTimeout(() => {
     leaveBtn: { disabled: true }, inLobby: false, code: "", lobbyMe: "", lobbyPeer: "", lobbyNote: "", noteColor: "info",
     update: { shown: false, text: "" }, log: [[1, "Two Become One launcher (preview)"]] };
   boot({
-    init: async () => ({ play_as: "sora", role: "host", local_mode: false, code: "", address: "", name: "Nitro", run: "new",
+    init: async () => ({ game: "kh2", play_as_kh1: "sora", play_as: "sora", role: "host", local_mode: false, code: "", address: "", name: "Nitro", run: "new",
       share: true, adopt: true, enemy_sync: true, travel_together: false, dll_mode: true, dll_twin: true, dll_auto_limit: true, dll_diag: false,
     dll_achievements: false, dll_dev_logs: true, hud: true, check_updates: true, version: "1.0.0",
-      version_txt: "", relay: true, discord: "", repo: "Nitro1417/Two-Become-One-KH2-Multiplayer", game_dir: "" }),
+      version_txt: "", relay: true, discord: "", repo: "Nitro1417/Two-Become-One-KH2-Multiplayer", kh1_repo: "Nitro1417/Two-Become-One-KH1-Multiplayer", game_dir: "" }),
     state: async () => { const s = { ...st }; st.log = []; return s; },
     set: () => {}, action: () => {}, news: async () => [], open_url: () => {}, open_folder: () => {}, minimize: () => {}, close: () => {},
   });

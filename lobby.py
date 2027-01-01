@@ -28,6 +28,7 @@ COUNTDOWN = 3.0
 # What both players need the same of (a version check: a mismatch is shown, not refused)
 VERSION_FILES = ("main.py", "anim_hook.py", "party_sync.py", "revive.py", "form_standin.py", "net.py",
                  "make_v2_mod.py", "lua/kh2coop.lua", "dll/out/kh2coop.dll")
+KH1_VERSION_FILES = ("net.py", "dll_bridge.py", "kh1/kh1_mode.py", "kh1/kh1coop.dll")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Sockets of a P2PLobby still connecting (its constructor blocks, up to 10 min waiting for a joiner), so the launcher
 # can let go of UDP 27015 before main.py binds it.
@@ -43,10 +44,10 @@ def close_pending():
     _pending.clear()
 
 
-def version():
+def version(game="kh2"):
     """A short hash of the co-op files both players must share."""
     h = hashlib.sha1()
-    for f in VERSION_FILES:
+    for f in KH1_VERSION_FILES if game == "kh1" else VERSION_FILES:
         try:
             h.update(open(os.path.join(HERE, f), "rb").read())
         except OSError:
@@ -57,7 +58,7 @@ def version():
 class Lobby:
     def __init__(self, role, address, me, port=PORT):
         """role "host" or "join"; address: the host's (joiner only); me: {"name", "play_as", "run"}."""
-        self.role, self.me = role, dict(me, version=version(), ready=False)
+        self.role, self.me = role, dict(me, version=version(me.get("game")), ready=False)
         self.peer_state, self.peer_addr, self.peer_seen = None, None, 0.0
         self.countdown_end = None   # (host) when the countdown ends
         self.remaining = None       # seconds left of the countdown, None while not counting
@@ -179,7 +180,7 @@ class P2PLobby:
 
     def __init__(self, role: str, code: str, me: dict, signal_url: str = SIGNAL_URL, on_code=None):
         self.role    = role
-        self.me      = dict(me, version=version(), ready=False)
+        self.me      = dict(me, version=version(me.get("game")), ready=False)
         self.peer_state, self.peer_seen = None, 0.0
         self.countdown_end   = None
         self.remaining       = None

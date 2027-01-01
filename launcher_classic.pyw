@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "launcher.json")
@@ -25,7 +25,8 @@ GAME_EXE = "KINGDOM HEARTS II FINAL MIX.exe"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: main.py runs without a console of its own
 DEFAULTS = {"dll_mode": True, "role": "host", "play_as": "sora", "address": "", "share": True, "adopt": True, "enemy_sync": True,
             "travel_together": False, "hud": True, "name": "", "run": "new", "check_updates": True,
-            "local_mode": False, "game_options": [], "conn": ""}
+            "local_mode": False, "game_options": [], "conn": "",
+            "game": "kh2", "play_as_kh1": "sora"}   # KH1 is only in launcher.pyw: this window always plays KH2
 GO_GRACE = 1.5   # seconds the host's lobby keeps sending after the countdown, before main.py may take the port
 
 # Set to "yourhost:7420" after deploying relay_server.py for lobby-code mode (no port forwarding).
@@ -51,8 +52,12 @@ S_ERR   = "#c03020"
 # Auto-update: set to your GitHub username/repo (e.g. "user/kh2coop") to enable, or leave "" to disable.
 # The launcher checks for a new release (at startup, then every UPDATE_EVERY seconds) and offers a one-click download + install.
 # Releases should be a .zip with the kh2coop files at the root (same layout as the kh2coop folder here).
-GITHUB_REPO = "Nitro1417/Two-Become-One-KH2-Multiplayer"
+GITHUB_REPO = "Nitro1417/Two-Become-One-KH2-Multiplayer"   # this launcher and the KH2 mod
 UPDATE_EVERY = 600   # seconds between the update checks of an open launcher (GitHub allows 60 requests an hour)
+# KH1's mod is a project of its own: its files are our kh1 folder, with its own version and its own releases.
+KH1_REPO = "Nitro1417/Two-Become-One-KH1-Multiplayer"
+KH1_API = 1   # the newest kh1_mode.LAUNCHER_API this launcher can work with
+KH1_EXE = "KINGDOM HEARTS FINAL MIX.exe"
 
 
 def python_exe():
@@ -111,6 +116,73 @@ def replace_file(dest, data):
         os.rename(dest, old)
         with open(dest, "wb") as f:
             f.write(data)
+
+
+def update_parts():
+    """What updates by itself: {game: (GitHub repo, its folder)}. The launcher goes with KH2."""
+    return {"kh2": (GITHUB_REPO, HERE), "kh1": (KH1_REPO, os.path.join(HERE, "kh1"))}
+
+
+def local_version(game):
+    """The release we have ("v1.0.7"), "" if there is none."""
+    try:
+        with open(os.path.join(update_parts()[game][1], "version.txt"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def kh1_installed():
+    return all(os.path.exists(os.path.join(HERE, "kh1", f)) for f in ("kh1_mode.py", "kh1coop.dll"))
+
+
+def latest_release(repo):
+    """(tag, url of its .zip or None) of the newest release; ("", None) if the project has none yet."""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest",
+                                 headers={"User-Agent": "kh2coop-launcher"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return "", None
+        raise
+    asset = next((a for a in data.get("assets", []) if a["name"].endswith(".zip")), None)
+    return data.get("tag_name", ""), asset["browser_download_url"] if asset else None
+
+
+def install_release(game, tag, url):
+    """Downloads a release and puts its files over the ones in that game's folder, and nowhere else."""
+    import tempfile
+    import urllib.request
+    import zipfile
+    folder = os.path.normpath(update_parts()[game][1])
+    fd, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        urllib.request.urlretrieve(url, tmp)
+        with zipfile.ZipFile(tmp) as z:
+            members = z.namelist()
+            # Strip a single top-level folder prefix if all files share one (common release layout)
+            tops = {m.split("/")[0] for m in members}
+            prefix = next(iter(tops)) + "/" if len(tops) == 1 and all("/" in m for m in members) else ""
+            if game == "kh1" and not {"kh1/kh1_mode.py", "kh1/kh1coop.dll"} <= set(members):
+                raise RuntimeError("that release has no KH1 files in it")
+            for member in members:
+                rel = member[len(prefix):]
+                dest = os.path.normpath(os.path.join(folder, rel))
+                if not rel or not dest.startswith(folder + os.sep):
+                    continue  # path traversal guard
+                if member.endswith("/"):
+                    os.makedirs(dest, exist_ok=True)
+                else:
+                    replace_file(dest, z.read(member))
+    finally:
+        os.remove(tmp)
+    with open(os.path.join(folder, "version.txt"), "w", encoding="utf-8") as f:
+        f.write(tag)
 
 
 def remove_old_files(folder):
@@ -296,16 +368,16 @@ def in_game(pid=None):
         return False
 
 
-def game_running(pid=None):
+def game_running(pid=None, exe=GAME_EXE):
     """True if the game (that process, if given) is running. (CSV output: the table format cuts names to 25
     characters, so the full exe name never matched and this always said "not running".)"""
-    filt = f"PID eq {pid}" if pid else f"IMAGENAME eq {GAME_EXE}"
+    filt = f"PID eq {pid}" if pid else f"IMAGENAME eq {exe}"
     try:
         out = subprocess.run(["tasklist", "/FI", filt, "/FO", "CSV", "/NH"], capture_output=True, text=True,
                              creationflags=NO_WINDOW).stdout
     except OSError:
         return True  # can't tell: let main.py say so
-    return f'"{GAME_EXE.lower()}"' in out.lower()
+    return f'"{exe.lower()}"' in out.lower()
 
 
 def allow_direct_start(game_dir):
@@ -317,20 +389,20 @@ def allow_direct_start(game_dir):
             f.write(STEAM_APP_ID)
 
 
-def start_through_steam(game_dir):
+def start_through_steam(game_dir, game="kh2"):
     """Steam starts the game, like Play in its library. It would open the collection's own menu; Panacea's quick_launch
-    (used once, then Panacea takes it out of the file) goes straight on to KH2."""
+    (used once, then Panacea takes it out of the file) goes straight on to KH2 (or KH1)."""
     path = os.path.join(game_dir, "panacea_settings.txt")
     with open(path, encoding="utf-8", errors="replace") as f:
         lines = [l for l in f.read().splitlines() if l.strip() and not l.startswith("quick_launch=")]
     with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines + ["quick_launch=kh2"]) + "\n")
+        f.write("\n".join(lines + [f"quick_launch={game}"]) + "\n")
     os.startfile("steam://rungameid/" + STEAM_APP_ID)
 
 
-def closed_early(proc, logs, wait=20):
+def closed_early(proc, logs, wait=20, name="kh2coop"):
     """Did a game we started ourselves close before its first frame? (Its co-op log then has no "frame 0" line.)"""
-    log, until = os.path.join(logs, f"kh2coop_{proc.pid}.log"), time.time() + wait
+    log, until = os.path.join(logs, f"{name}_{proc.pid}.log"), time.time() + wait
     while time.time() < until:
         closed = proc.poll() is not None
         try:
@@ -371,7 +443,7 @@ def early_close_note(code):
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq steam.exe", "/FO", "CSV", "/NH"], capture_output=True,
                          text=True, creationflags=NO_WINDOW).stdout
     steam = re.search(r'"steam.exe","(\d+)"', out, re.I)
-    return (f"KH2 closed while starting: exit code 0x{code & 0xffffffff:08X}. As administrator: launcher "
+    return (f"The game closed while starting: exit code 0x{code & 0xffffffff:08X}. As administrator: launcher "
             f"{admin(os.getpid())}, Steam {admin(int(steam.group(1))) if steam else 'not running'}. "
             f"Signed in: {'yes' if steam_signed_in() else 'no'}. "
             f"Compatibility setting: {os.environ.get('__COMPAT_LAYER') or 'none'}")
@@ -1151,92 +1223,66 @@ class Launcher:
         self.root.after(UPDATE_EVERY * 1000, self._auto_check)
 
     def _check_update(self, asked=False):
-        """Looks for a newer release: the banner shows if there is one. asked = the menu's "Check for updates", which
-        says the result either way. The project folder (git) is never updated: a release would overwrite the source."""
+        """Looks for newer releases of KH2 (with the launcher) and KH1, each by its own version: the banner shows if there
+        is one. asked = the menu's "Check for updates", which says the result either way. The project folder (git) is
+        never updated: a release would overwrite the source. KH1 only counts for who has it (INSTALL downloads it)."""
         def say(text, color):
             if asked:
                 self.root.after(0, lambda: self.set_status(text, color))
         remove_old_files(HERE)
+        found, have = [], []
         try:
-            import urllib.request
-            url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-            req = urllib.request.Request(url, headers={"User-Agent": "kh2coop-launcher"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                data = json.loads(r.read())
-            tag = data.get("tag_name", "")
-            if os.path.exists(os.path.join(HERE, ".git")):
-                say(f"The newest release is {tag}. This is the project folder: update it with git", S_INFO)
-                return
-            try:
-                local = open(os.path.join(HERE, "version.txt"), encoding="utf-8").read().strip()
-            except OSError:
-                local = ""
-            if tag and newer(tag, local):
-                asset = next((a for a in data.get("assets", []) if a["name"].endswith(".zip")), None)
-                dl_url = asset["browser_download_url"] if asset else None
-                self._update_info = (tag, dl_url)
-                self.root.after(0, self._show_update_banner)
-                say(f"Update available: {tag}. Press Install in the banner", S_INFO)
-            else:
-                say(f"You're up to date ({local})", S_OK)
+            for game, (repo, _) in update_parts().items():
+                if not repo or game == "kh1" and not kh1_installed():
+                    continue
+                tag, url = latest_release(repo)
+                if tag and newer(tag, local_version(game)):
+                    found.append((game, tag, url))
+                have.append(f"{game.upper()} {local_version(game)}")
         except Exception:
-            say("Couldn't check for updates: is the internet working?", S_ERR)
+            return say("Couldn't check for updates: is the internet working?", S_ERR)
+        if os.path.exists(os.path.join(HERE, ".git")):
+            return say("This is the project folder: update it with git", S_INFO)
+        self._updates = found
+        if found:
+            self.root.after(0, self._show_update_banner)
+            say("Update available: " + " and ".join(f"{g.upper()} {t}" for g, t, _ in found) + ". Press Install in the banner", S_INFO)
+        else:
+            say(f"You're up to date ({', '.join(have)})", S_OK)
 
     def _show_update_banner(self):
-        tag, dl_url = getattr(self, "_update_info", (None, None))
-        if not tag or getattr(self, "_updating", False):   # (a check that ended after Install was pressed)
+        if not getattr(self, "_updates", None) or getattr(self, "_updating", False):   # (a check that ended after Install was pressed)
             return
-        self._update_lbl.configure(text=f"  \u2726 Update available: {tag}  \u2014  click Install to download")
+        game, tag, _ = self._updates[0]   # (one at a time: the launcher restarts after each and finds the other)
+        self._update_lbl.configure(text=f"  \u2726 Update available: {game.upper()} {tag}  \u2014  click Install to download")
         self._update_banner.pack(fill="x", padx=0, pady=0)
         # Move banner to just below the header (it was created but not packed)
         self._update_banner.lift()
 
     def do_update(self):
-        tag, dl_url = getattr(self, "_update_info", (None, None))
-        if not tag:
+        if not getattr(self, "_updates", None) or getattr(self, "_updating", False):
             return
-        if not dl_url:
-            self.write(f"Update {tag}: no .zip asset found in the GitHub release")
+        game, tag, url = self._updates[0]
+        if not url:
+            self.write(f"Update {game.upper()} {tag}: no .zip asset found in the GitHub release")
             return
         self._updating = True
-        self._update_lbl.configure(text=f"  Downloading {tag}...")
+        self._update_lbl.configure(text=f"  Downloading {game.upper()} {tag}...")
         self.root.update_idletasks()
-        threading.Thread(target=self._download_update, args=(tag, dl_url), daemon=True).start()
+        threading.Thread(target=self._download_update, args=(game, tag, url), daemon=True).start()
 
-    def _download_update(self, tag, url):
-        import tempfile, zipfile, urllib.request
+    def _download_update(self, game, tag, url):
+        name = f"{game.upper()} {tag}"
         try:
-            tmp = tempfile.mktemp(suffix=".zip")
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Downloading {tag}..."))
-            urllib.request.urlretrieve(url, tmp)
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Installing {tag}..."))
-            norm_here = os.path.normpath(HERE)
-            with zipfile.ZipFile(tmp, "r") as z:
-                members = z.namelist()
-                # Strip a single top-level folder prefix if all files share one (common release layout)
-                prefix = ""
-                tops = {m.split("/")[0] for m in members if "/" in m}
-                if len(tops) == 1 and all(m.startswith(next(iter(tops)) + "/") for m in members if m != next(iter(tops)) + "/"):
-                    prefix = next(iter(tops)) + "/"
-                for member in members:
-                    rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
-                    if not rel:
-                        continue
-                    dest = os.path.normpath(os.path.join(HERE, rel))
-                    if not dest.startswith(norm_here):
-                        continue  # path traversal guard
-                    if member.endswith("/"):
-                        os.makedirs(dest, exist_ok=True)
-                    else:
-                        replace_file(dest, z.read(member))
-            os.remove(tmp)
-            open(os.path.join(HERE, "version.txt"), "w", encoding="utf-8").write(tag)
-            self.root.after(0, lambda: self._update_lbl.configure(text=f"  Rebuilding OpenKH mod files..."))
-            note = self._post_install_rebuild()
+            install_release(game, tag, url)
+            note = None
+            if game == "kh2":
+                self.root.after(0, lambda: self._update_lbl.configure(text="  Rebuilding OpenKH mod files..."))
+                note = self._post_install_rebuild()
             if note:
-                self.root.after(0, lambda: self._update_lbl.configure(text=f"  \u2713 Updated to {tag} \u2014 {note}"))
+                self.root.after(0, lambda: self._update_lbl.configure(text=f"  \u2713 Updated to {name} \u2014 {note}"))
             else:
-                self.root.after(0, lambda: self._restart_when_idle(tag))
+                self.root.after(0, lambda: self._restart_when_idle(name))
         except Exception as e:
             text = f"  Update failed: {e}"   # (e is gone by the time the lambda runs)
             self.root.after(0, lambda: self._update_lbl.configure(text=text))
@@ -1282,6 +1328,14 @@ class Launcher:
             except Exception:
                 return "press Build in the Mods Manager, then restart"
         return "mod files rebuilt \u2014 press Build in the Mods Manager, then restart"  # (no command-line build)
+
+    def kh1(self):
+        """Playing KH1? (launcher.pyw's choice; this window only knows KH2)"""
+        return False
+
+    def kh2_connection(self):
+        """(role, same PC) to remember: KH2's, also while launcher.pyw is on KH1."""
+        return self.role.get(), self.local_mode.get()
 
     # --- the lobby ----------------------------------------------------------------------------------------
     def _me(self):
@@ -1415,7 +1469,7 @@ class Launcher:
         if not lobby:
             return
         lobby.set(**self._me())   # (name, character, run: changed in the window)
-        who = {"sora": "Sora", "roxas": "Roxas"}
+        who = {"sora": "Sora", "roxas": "Roxas", "riku": "Riku", "kairi": "Kairi"}
         me = lobby.me
         self.lobby_me.set(f"You: {me['name']} as {who.get(me['play_as'], '?')}"
                           f" ({'ready' if me['ready'] else 'not ready'})")
@@ -1428,7 +1482,9 @@ class Launcher:
             self.lobby_peer.set(f"Friend: {peer.get('name', '?')} as {who.get(peer.get('play_as'), '?')}"
                                 f" ({'ready' if peer.get('ready') else 'not ready'})")
             problems = []
-            if peer.get("play_as") == me["play_as"]:
+            if peer.get("game", "kh2") != me.get("game", "kh2"):
+                problems.append("one of you picked KH1 and the other KH2: pick the same game")
+            elif peer.get("play_as") == me["play_as"]:
                 problems.append("you both picked the same character: one plays Sora, the other Roxas")
             if peer.get("version") != me["version"]:
                 problems.append("your co-op files differ: both use the same kh2coop package")
@@ -1456,15 +1512,16 @@ class Launcher:
     def steam_mode(self):
         """DLL mode through a Steam friend (the default on the Steam version), not a lobby code."""
         import dll_mode
-        return bool(self.dll_mode.get() and self.settings.get("conn") != "code"
+        return bool((self.dll_mode.get() or self.kh1()) and self.settings.get("conn") != "code"
                     and dll_mode.steam_version(find_game_dir(self.settings.get("game_dir", ""))))
 
     def command(self):
         if self.steam_mode():
             pid = getattr(self, "_game_pid", None)
             return [python_exe(), "-u", os.path.join(HERE, "steam_watch.py"), self.role.get(),
-                    getattr(self, "_dll_logs", HERE)] + (["--pid", str(pid)] if pid else [])
-        cmd = [python_exe(), "-u", os.path.join(HERE, "dll_bridge.py" if self.dll_mode.get() else "main.py"),
+                    getattr(self, "_dll_logs", HERE)] + (["--pid", str(pid)] if pid else []) \
+                + (["--game", "kh1"] if self.kh1() else [])
+        cmd = [python_exe(), "-u", os.path.join(HERE, "dll_bridge.py" if self.dll_mode.get() or self.kh1() else "main.py"),
                self.role.get()]
         if self.role.get() == "join":
             if self.local_mode.get():
@@ -1473,9 +1530,10 @@ class Launcher:
                 # In P2P mode use the STUN-discovered host IP; fall back to typed address
                 p2p_ip = getattr(getattr(self, "lobby", None), "peer_public_ip", None)
                 cmd.append(p2p_ip or (self._code_var.get().strip() if RELAY_URL else self.address.get().strip()))
-        if self.dll_mode.get():   # (dll_bridge.py: the connection only; the DLL in the game does the rest)
+        if self.dll_mode.get() or self.kh1():   # (dll_bridge.py: the connection; the DLL in the game does the rest)
             pid = getattr(self, "_game_pid", None)
-            return cmd + (["--pid", str(pid)] if pid else [])
+            return cmd + (["--pid", str(pid)] if pid else []) \
+                + (["--kh1-logs", getattr(self, "_dll_logs", HERE)] if self.kh1() else [])
         cmd.append("--v2")
         cmd += ["--play-as", self.play_as.get()]
         if not self.share.get():
@@ -1653,35 +1711,44 @@ class Launcher:
             dll_mode.write_player_ini(game_dir, self.settings)
         except OSError as e:
             return fail(f"Couldn't write kh2coop.ini: {e}")
-        def go():
-            steam_copy = dll_mode.steam_version(game_dir)
-            if game_running():
-                if not game_running(getattr(self, "_game_pid", None)):
-                    self._game_pid = None   # (not the one we started before: started from Steam, say)
-            elif steam_copy and self.settings.get("start_through_steam"):
-                return self._dll_steam_start(game_dir)
-            else:
-                try:
-                    allow_direct_start(game_dir)
-                    game = subprocess.Popen([os.path.join(game_dir, GAME_EXE)], cwd=game_dir)
-                    self._game_pid = game.pid
-                    self.write("Starting KH2 (DLL mode)")
-                except OSError as e:
-                    return fail(f"Couldn't start the game: {e}")
-                if steam_copy:
-                    def check():
-                        if closed_early(game, self._dll_logs):
-                            try:
-                                note = early_close_note(game.returncode)
-                            except (OSError, AttributeError) as e:
-                                note = f"KH2 closed while starting ({game.returncode}; {e})"
-                            self.root.after(0, lambda: (self.write(note), self._dll_steam_start(
-                                game_dir, "It closed while starting: ")))
-                    threading.Thread(target=check, daemon=True).start()
-            self.launch_main()
-            if not steam:   # (steam_watch.py says what to do next)
-                self.set_status("DLL mode: on the title screen pick LOAD (CO-OP), or NEW GAME > Co-op", S_WARN)
-        self.root.after(0, go)
+        self.root.after(0, lambda: self._dll_start(game_dir, steam, fail, "DLL mode: on the title screen pick "
+                                                   "LOAD (CO-OP), or NEW GAME > Co-op"))
+
+    def _dll_game(self):
+        """(name, exe, its log's name) of the game that DLL mode starts."""
+        return ("KH1", "KINGDOM HEARTS FINAL MIX.exe", "kh1coop") if self.kh1() else ("KH2", GAME_EXE, "kh2coop")
+
+    def _dll_start(self, game_dir, steam, fail, next_step):
+        """Everything is in place (main thread): the game, then what connects it or watches it."""
+        import dll_mode
+        title, exe, log = self._dll_game()
+        steam_copy = dll_mode.steam_version(game_dir)
+        if game_running(exe=exe):
+            if not game_running(getattr(self, "_game_pid", None), exe):
+                self._game_pid = None   # (not the one we started before: started from Steam, say)
+        elif steam_copy and self.settings.get("start_through_steam"):
+            return self._dll_steam_start(game_dir)
+        else:
+            try:
+                allow_direct_start(game_dir)
+                game = subprocess.Popen([os.path.join(game_dir, exe)], cwd=game_dir)
+                self._game_pid = game.pid
+                self.write(f"Starting {title} (DLL mode)")
+            except OSError as e:
+                return fail(f"Couldn't start the game: {e}")
+            if steam_copy:
+                def check():
+                    if closed_early(game, self._dll_logs, name=log):
+                        try:
+                            note = early_close_note(game.returncode)
+                        except (OSError, AttributeError) as e:
+                            note = f"{title} closed while starting ({game.returncode}; {e})"
+                        self.root.after(0, lambda: (self.write(note), self._dll_steam_start(
+                            game_dir, "It closed while starting: ")))
+                threading.Thread(target=check, daemon=True).start()
+        self.launch_main()
+        if not steam:   # (steam_watch.py says what to do next)
+            self.set_status(next_step, S_WARN)
 
     def _dll_steam_start(self, game_dir, why="", tries=20):
         """Some PCs' Steam only accepts the game when Steam itself starts it (a friend's, 2026-12-29: ours closed at
@@ -1689,21 +1756,22 @@ class Launcher:
         if self.proc and tries:   # the closed game's watcher is about to end
             self.root.after(500, lambda: self._dll_steam_start(game_dir, why, tries - 1))
             return
-        if self.proc or game_running():
+        title, exe, _ = self._dll_game()
+        if self.proc or game_running(exe=exe):
             return
         self._game_pid = None   # (Steam's: found by name)
         try:
-            start_through_steam(game_dir)
+            start_through_steam(game_dir, title.lower())
         except OSError as e:
             self.write(f"DLL mode: {e}")
             self.start_btn.configure(state="normal")
-            self.set_status("Couldn't start it through Steam: press Play in Steam, then pick KH2", S_ERR)
+            self.set_status("Couldn't start it through Steam: press Play in Steam, then pick " + title, S_ERR)
             return
         self.settings["start_through_steam"] = True
         self.save_settings()
         self.launch_main()
-        self.write(why + "Starting KH2 through Steam")
-        self.set_status(why + "Starting KH2 through Steam...", S_WARN)
+        self.write(why + f"Starting {title} through Steam")
+        self.set_status(why + f"Starting {title} through Steam...", S_WARN)
 
     def _dll_off(self, game_dir):
         """Python mode: make sure the DLL can't load next to main.py's patches (both hook the same game code)."""
@@ -1821,7 +1889,7 @@ class Launcher:
         if not game_dir:
             self.set_status("Couldn't find KH2: press \"Game folder...\" and pick the game's folder", S_ERR)
             return
-        if self.dll_mode.get():
+        if self.dll_mode.get() or self.kh1():
             self.save_settings()
             self.start_btn.configure(state="disabled")
             self.stop_btn.configure(state="disabled")
@@ -1972,12 +2040,14 @@ class Launcher:
             except OSError:
                 pass
             self.echo_proc = None
-        self.set_status("Stopping (removing the in-game patches)...")
+        self.set_status("Stopping..." if self.kh1() else "Stopping (removing the in-game patches)...")
         open(getattr(self, "_stop_path", STOP_FLAG), "w").close()
         self.stop_btn.configure(state="disabled")
         self.stopping_since = time.time()
 
     def unpatch(self):
+        if self.kh1():
+            return   # (nothing of ours is written into KH1 from outside, and unpatch.py is KH2's)
         if self.proc:
             self.set_status("Stop first, then remove leftover patches", S_ERR)
             return
@@ -2061,14 +2131,15 @@ class Launcher:
 
     def save_settings(self):
         addr = self._code_var.get().strip().upper() if RELAY_URL else self.address.get().strip()
-        self.settings.update(role=self.role.get(), play_as=self.play_as.get(), address=addr,
+        role, local = self.kh2_connection()
+        self.settings.update(role=role, play_as=self.play_as.get(), address=addr,
                              share=self.share.get(),
                              adopt=self.adopt.get(), enemy_sync=self.enemy_sync.get(),
                              travel_together=self.together.get(), hud=self.hud.get(),
                              dll_mode=self.dll_mode.get(),
                              name=self.name.get().strip(), run=self.run.get(),
                              check_updates=self.check_updates.get(),
-                             local_mode=self.local_mode.get())
+                             local_mode=local)
         try:
             json.dump(self.settings, open(SETTINGS, "w"), indent=1)
         except OSError:

@@ -22,3 +22,5 @@ tools/make_labels/obj/
 tools/make_labels/bin/
 tools/ghidra/decompiled.txt
 tools/ghidra/labels.txt
+# KH1's mod: a project of its own, downloaded by the launcher (or its tools/make_release.py --into)
+/kh1/

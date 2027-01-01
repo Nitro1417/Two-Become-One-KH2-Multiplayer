@@ -1,4 +1,4 @@
-"""KH2 co-op launcher, modern edition: the same logic as launcher_classic.pyw (setup checks, auto mod build, lobby, starting
+"""KH1 and KH2 co-op launcher, modern edition: the same logic as launcher_classic.pyw (setup checks, auto mod build, lobby, starting
 main.py, updates) behind an HTML/CSS window (pywebview, Edge WebView2). Double-click this file.
 
 launcher_classic.pyw's Launcher class runs unchanged on its own thread here: its Tk variables and widgets are replaced by
@@ -16,7 +16,7 @@ import time
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, "kh1")]   # (kh1: the KH1 mod's own files)
 NO_WINDOW = 0x08000000
 DISCORD = "https://discord.gg/CtEfZQmGVh"
 
@@ -167,6 +167,8 @@ class WebLauncher(L.Launcher):
         self.play_as, self.role, self.address = Var(value=s["play_as"]), Var(value=s["role"]), Var(value=s["address"])
         self.local_mode = Var(value=s.get("local_mode", False))
         self._code_var = Var(value=s.get("address", ""))
+        self.game = Var(value="kh1" if s.get("game") == "kh1" else "kh2")
+        self.play_as_kh1 = Var(value=s.get("play_as_kh1", "sora"))
         self.lobby_me, self.lobby_peer, self.lobby_note = Var(value=""), Var(value=""), Var(value="")
         self.name, self.run = Var(value=s["name"]), Var(value=s["run"])
         self.share, self.adopt = Var(value=s["share"]), Var(value=s["adopt"])
@@ -176,9 +178,9 @@ class WebLauncher(L.Launcher):
         import dll_mode as _dm
         for _k, (_ini, _d) in _dm.PLAYER_OPTIONS.items():   # the DLL's own options (kh2coop_player.ini)
             setattr(self, _k, Var(value=s.get(_k, _d)))
-        if self.dll_mode.get():   # DLL mode: the host is Sora and the friend Roxas; online only (for now)
-            self.role.set("join" if self.play_as.get() == "roxas" else "host")
-            self.local_mode.set(False)
+        self._kh2_connection = (self.role.get(), self.local_mode.get())
+        self.role_from_character()
+        self.face, self.face_waiting, self.face_looking, self.face_checked = None, False, False, 0.0   # (_face_card)
         self.status = Var(value="Ready to play")
         self.status_color, self.note_color = "info", "info"
         self.lobby_btn, self.ready_btn, self.leave_btn = Widget("Host lobby"), Widget("Ready", True), Widget("Leave", True)
@@ -193,6 +195,171 @@ class WebLauncher(L.Launcher):
         self._sync_role()
         self.root.after(200, self.tick)
         self._auto_check()
+
+    # --- KH1 (kh1_mode.py) --------------------------------------------------------------------------------------
+    def kh1(self):
+        return self.game.get() == "kh1"
+
+    def role_from_character(self):
+        """KH1 and KH2's DLL mode: Sora hosts and the friend (Roxas; Riku or Kairi) joins; online only (for now)."""
+        if self.kh1() or self.dll_mode.get():
+            self.role.set("host" if self._me()["play_as"] == "sora" else "join")
+            self.local_mode.set(False)
+
+    def _me(self):
+        me = dict(super()._me(), game=self.game.get())
+        if self.kh1():
+            me["play_as"] = self.play_as_kh1.get()
+        return me
+
+    def kh2_connection(self):
+        return self._kh2_connection if self.kh1() else super().kh2_connection()
+
+    def save_settings(self):
+        self.settings.update(game=self.game.get(), play_as_kh1=self.play_as_kh1.get())
+        super().save_settings()
+
+    def pick_kh(self, game):
+        """The KH1 / KH2 switch at the top of the page."""
+        if game not in ("kh1", "kh2") or game == self.game.get() or self.proc or self.waiting_since or self.installing \
+                or self.start_btn.disabled:
+            return   # (one of them is running or starting)
+        if self.lobby or getattr(self, "_lobby_connecting", False):
+            self.leave_lobby()
+        if game == "kh1":   # KH1 sets both for itself: KH2 gets its own back
+            self._kh2_connection = (self.role.get(), self.local_mode.get())
+        else:
+            self.role.set(self._kh2_connection[0])
+            self.local_mode.set(self._kh2_connection[1])
+        self.solo = False
+        self.game.set(game)
+        self._game_pid, self.install_todo, self.install_checked = None, None, 0.0
+        self.role_from_character()
+        self._sync_role()
+        self.save_settings()
+        self.set_status("Ready to play")
+
+    def kh1_solo(self):
+        """The arrow menu's solo test: KH1 with a copy of the player instead of a friend."""
+        if self.kh1() and not self.proc and not self.lobby and not self.start_btn.disabled:
+            self.solo = True
+            self.start()
+
+    # Kairi's drawn face is Playable Kairi's, which only Nexus may hand out, after the player's own click there: the launcher
+    # opens that page and takes the face from their Downloads folder once it is there. PLAY never waits for it.
+    def _face_card(self):
+        """What the page shows about it: "ask", "waiting" or None. Only the host sees Kairi's face in the game."""
+        if not self.kh1() or self.proc or self.waiting_since or self.installing or self.install_todo or not L.kh1_installed():
+            return None
+        if (self.face is None or self.face_waiting) and not self.face_looking and time.time() - self.face_checked > 3:
+            self.face_looking = True
+            threading.Thread(target=self._face_look, daemon=True).start()
+        if self.face != "missing":
+            return None
+        if self.face_waiting:
+            return "waiting"
+        return "ask" if self.role.get() == "host" and self.settings.get("kairi_face") != "no" else None
+
+    def _face_look(self):
+        """(background thread) Is it there, or in Downloads by now?"""
+        found = "unknown"   # (no OpenKH, or KH1 files from before this: nothing to ask)
+        try:
+            import installer
+            import kh1_mode
+            game = L.find_game_dir(self.settings.get("game_dir", ""))
+            openkh = installer.openkh_folder(game) if game else None
+            if openkh and hasattr(kh1_mode, "KAIRI_PAGE"):
+                found = "have" if kh1_mode.has_kairi_face(openkh) or kh1_mode.take_kairi_face(openkh) else "missing"
+        except Exception as e:
+            why = str(e)
+            self.root.after(0, lambda: self.write(f"KH1: couldn't look for Kairi's face: {why}"))
+
+        def done():
+            if found == "have" and self.face_waiting:
+                self.face_waiting = False
+                self.set_status("Kairi's face is in: you see it the next time you press Play", L.S_OK)
+            self.face, self.face_looking, self.face_checked = found, False, time.time()
+        self.root.after(0, done)
+
+    def get_face(self):
+        if self.face == "have":
+            return self.set_status("Kairi's face is already in", L.S_OK)
+        if self.face != "missing":
+            return self.set_status("Kairi's face: press INSTALL first" if self.install_todo else "Kairi's face: try again in a moment")
+        import kh1_mode
+        self.face_waiting = True
+        self.open_page(kh1_mode.KAIRI_PAGE)
+
+    def open_page(self, url):
+        os.startfile(url)
+
+    def no_face(self):
+        """Not now: it isn't asked again (the arrow menu still has it)."""
+        self.face_waiting = False
+        self.settings["kairi_face"] = "no"
+        self.save_settings()
+
+    def not_solo(self, then):
+        """PLAY or the lobby: a solo test that never got to start is forgotten."""
+        self.solo = False
+        then()
+
+    def steam_mode(self):
+        return (self.kh1() and getattr(self, "solo", False)) or super().steam_mode()   # (solo: no connection, only the log is watched)
+
+    def finished(self):
+        self.solo = False
+        super().finished()
+
+    def _dll_launch(self, game_dir):
+        """PLAY (background thread)."""
+        if not self.kh1():
+            if L.game_running(exe=L.KH1_EXE):   # (both use the same ports)
+                msg = "Close KH1 first, then press Play"
+                self.root.after(0, lambda: (self.write(msg), self.set_status(msg, L.S_ERR),
+                                            self.start_btn.configure(state="normal")))
+                return
+            return super()._dll_launch(game_dir)
+        import dll_mode
+        import installer
+
+        def fail(msg):
+            self.solo = False
+            self.root.after(0, lambda: (self.write(f"KH1: {msg}"), self.set_status(msg, L.S_ERR),
+                                        self.start_btn.configure(state="normal")))
+        if not L.kh1_installed():
+            return fail("The KH1 co-op files are missing: press INSTALL")
+        import kh1_mode
+        if kh1_mode.LAUNCHER_API > L.KH1_API:
+            return fail("This KH1 version needs a newer launcher: Check for updates in the arrow menu")
+        if not os.path.exists(os.path.join(game_dir, kh1_mode.GAME_EXE)):
+            return fail("This game folder has no KH1 Final Mix in it")
+        if L.game_running():
+            return fail("Close KH2 first, then press Play")
+        openkh = installer.openkh_folder(game_dir)
+        if not openkh:
+            return fail("Couldn't find the OpenKH folder: press INSTALL")
+        running, steam = L.game_running(exe=kh1_mode.GAME_EXE), self.steam_mode()
+        try:
+            if kh1_mode.install(openkh) and running:
+                return fail("Close KH1 first, then press Play: it started without the newest co-op files")
+            if dll_mode.steam_version(game_dir) and not running:
+                if not L.steam_running():
+                    return fail("Open Steam and sign in first, then press Play")
+                if not L.steam_signed_in():
+                    return fail("Steam is open but not signed in: sign in, then press Play")
+            if kh1_mode.write_game_ini(game_dir, self.play_as_kh1.get(), self.name.get(), self._code_var.get(),
+                                       steam, getattr(self, "solo", False)) and running:
+                return fail("Close KH1 first, then press Play: the way you connect has changed")
+        except PermissionError:
+            return fail("Close KH1 first, then press Play: the co-op files are in use" if running else
+                        "Windows didn't let the launcher write the co-op files in the game or OpenKH folder")
+        except (OSError, RuntimeError) as e:
+            return fail(str(e))
+        self._dll_logs = kh1_mode.dll_folder(openkh)
+        self.face = None   # (install() may have taken it)
+        self.root.after(0, lambda: self._dll_start(game_dir, steam, fail,
+                                                   "Load your save: you see each other when you're in the same room"))
 
     # --- what the Tk version drew -------------------------------------------------------------------------------
     def write(self, text):
@@ -235,7 +402,10 @@ class WebLauncher(L.Launcher):
             else:
                 try:
                     import installer
-                    self.install_todo = installer.missing(game) if self.dll_mode.get() else []
+                    self.install_todo = installer.missing(game, self.game.get()) \
+                        if self.dll_mode.get() or self.kh1() else []
+                    if self.kh1() and not L.kh1_installed():
+                        self.install_todo.append("kh1")
                 except Exception:
                     self.install_todo = []
         return {"needed": bool(self.install_todo) or self.installing, "busy": self.installing,
@@ -269,11 +439,12 @@ class WebLauncher(L.Launcher):
             return
         game = L.find_game_dir(self.settings.get("game_dir", ""))
         if not game:
-            self.set_status("Pick the KH2 folder first: Settings > Game folder", L.S_ERR)
+            self.set_status("Pick the game's folder first: Settings > Game folder", L.S_ERR)
             return
         import installer
         self.installing, self.install_text, self.install_frac = True, "Starting the install", 0.0
-        self.write("Install: " + (", ".join(installer.missing(game)) or "nothing missing"))
+        which = self.game.get()
+        self.write("Install: " + (", ".join(installer.missing(game, which)) or "nothing missing"))
 
         def report(text, frac):
             if text != self.install_text:
@@ -281,7 +452,8 @@ class WebLauncher(L.Launcher):
             self.install_text, self.install_frac = text, frac
 
         def work():
-            why = installer.install(game, report)
+            why = self._get_kh1(report) if which == "kh1" and not L.kh1_installed() else None
+            why = why or installer.install(game, report, which)
             def done():
                 self.installing, self.install_checked = False, 0.0
                 if why:
@@ -292,27 +464,40 @@ class WebLauncher(L.Launcher):
             self.root.after(0, done)
         threading.Thread(target=work, daemon=True).start()
 
+    def _get_kh1(self, report):
+        """INSTALL for KH1: its newest release into our kh1 folder. What went wrong, or None."""
+        report("Downloading the KH1 co-op files", 0.0)
+        try:
+            tag, url = L.latest_release(L.KH1_REPO)
+            if not url:
+                return "KH1 co-op has no release to download yet"
+            L.install_release("kh1", tag, url)
+        except Exception as e:
+            return f"Couldn't download the KH1 co-op files: {e}"
+        self.write(f"Install: KH1 co-op {tag}")
+
     def state(self, since):
         busy = bool(self.proc or self.waiting_since)
-        tag, url = getattr(self, "_update_info", (None, None))
+        updates = getattr(self, "_updates", None)
         return {
             "status": self.status.get(), "statusColor": self.status_color, "busy": busy,
             "connected": bool(self.proc and self.last_update and time.time() - self.last_update < 3),
-            "start": self.start_btn.as_dict(), "stop": self.stop_btn.as_dict(), "echo": self.echo_btn.as_dict(),
+            "game": self.game.get(), "start": self.start_btn.as_dict(), "stop": self.stop_btn.as_dict(), "echo": self.echo_btn.as_dict(),
             "lobbyBtn": self.lobby_btn.as_dict(), "readyBtn": self.ready_btn.as_dict(),
             "leaveBtn": self.leave_btn.as_dict(),
             "inLobby": bool(self.lobby or getattr(self, "_lobby_connecting", False)),
             "code": self._code_display.text, "lobbyMe": self.lobby_me.get(), "lobbyPeer": self.lobby_peer.get(),
             "lobbyNote": self.lobby_note.get(), "noteColor": self.note_color,
             "showCode": self._addr_row.shown, "adoptDisabled": self.adopt_box.disabled,
-            "update": {"tag": tag, "text": self._update_lbl.text.strip(), "shown": self._update_banner.shown},
+            "update": {"tag": updates[0][1] if updates else None, "text": self._update_lbl.text.strip(), "shown": self._update_banner.shown},
             "log": [l for l in self.log_lines if l[0] > since],
-            "install": self._install_state(),
+            "install": self._install_state(), "kh1Version": L.local_version("kh1"),
+            "face": self._face_card(),
         }
 
 
 # --- the page's API -----------------------------------------------------------------------------------------------
-SETTING_VARS = {"play_as": "play_as", "role": "role", "local_mode": "local_mode", "code": "_code_var",
+SETTING_VARS = {"game": "game", "play_as_kh1": "play_as_kh1", "play_as": "play_as", "role": "role", "local_mode": "local_mode", "code": "_code_var",
                 "address": "address", "name": "name", "run": "run", "share": "share", "adopt": "adopt",
                 "enemy_sync": "enemy_sync", "travel_together": "together", "hud": "hud",
                 "check_updates": "check_updates", "dll_mode": "dll_mode",
@@ -340,10 +525,7 @@ class Api:
             import dll_mode
             d["steam_ok"] = dll_mode.steam_version(d["game_dir"])
             d["conn"] = "code" if app.settings.get("conn") == "code" else "steam"
-            try:
-                d["version_txt"] = open(os.path.join(HERE, "version.txt"), encoding="utf-8").read().strip()
-            except OSError:
-                d["version_txt"] = ""
+            d["version_txt"], d["kh1_repo"] = L.local_version("kh2"), L.KH1_REPO
             return d
         return on_loop(get, wait=True)
 
@@ -358,35 +540,37 @@ class Api:
                     app.leave_lobby()
                 app.save_settings()
                 return
+            if key == "game":
+                return app.pick_kh(value)
             getattr(app, SETTING_VARS[key]).set(value)
             if key.startswith("dll_"):
                 app.settings[key] = value
-            if app.dll_mode.get() and key in ("play_as", "dll_mode"):   # Sora hosts, Roxas joins
-                app.role.set("join" if app.play_as.get() == "roxas" else "host")
-                app.local_mode.set(False)
-            if key in ("role", "local_mode", "share", "play_as", "dll_mode"):
+            if key in ("play_as", "play_as_kh1", "dll_mode"):
+                app.role_from_character()
+            if key in ("role", "local_mode", "share", "play_as", "play_as_kh1", "dll_mode"):
                 app._sync_role()
-            if key in ("play_as", "run", "name"):
+            if key in ("play_as", "play_as_kh1", "run", "name"):
                 app._lobby_changed()
             app.save_settings()
         on_loop(do)
 
     def action(self, name):
-        fn = {"start": app.start, "stop": app.stop, "echo": app.echo_test, "lobby": app.open_lobby,
+        fn = {"start": lambda: app.not_solo(app.start), "solo": app.kh1_solo, "stop": app.stop, "echo": app.echo_test, "lobby": lambda: app.not_solo(app.open_lobby),
               "ready": app.toggle_ready, "leave": app.leave_lobby, "mods": app.open_mods_manager,
               "unpatch": app.unpatch, "update": app.do_update, "install": app.run_install, "logs": app.copy_logs,
-              "check": app.check_for_updates}.get(name)
+              "check": app.check_for_updates, "face": app.get_face, "noface": app.no_face}.get(name)
         if fn:
             on_loop(fn)
         elif name == "folder":
             threading.Thread(target=app.pick_game, daemon=True).start()   # (dialog: not on the page's thread)
 
-    def news(self):
-        """The latest GitHub releases, for the news cards."""
+    def news(self, game="kh2"):
+        """The latest GitHub releases of that game's mod, for the news cards."""
         import json
         import urllib.request
         try:
-            req = urllib.request.Request(f"https://api.github.com/repos/{L.GITHUB_REPO}/releases?per_page=6",
+            repo = L.update_parts()["kh1" if game == "kh1" else "kh2"][0]
+            req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases?per_page=6",
                                          headers={"User-Agent": "kh2coop-launcher"})
             with urllib.request.urlopen(req, timeout=8) as r:
                 data = json.loads(r.read())
@@ -421,7 +605,7 @@ class Api:
                    TBO_ARG=args, TBO_DIR=HERE, TBO_ICO=os.path.join(HERE, "icon.ico"))
         ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:TBO_LNK); $s.TargetPath=$env:TBO_EXE; "
               "$s.Arguments=$env:TBO_ARG; $s.WorkingDirectory=$env:TBO_DIR; $s.IconLocation=$env:TBO_ICO+',0'; "
-              "$s.Description='Two Become One - KH2 co-op launcher'; $s.Save()")
+              "$s.Description='Two Become One - Kingdom Hearts co-op launcher'; $s.Save()")
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, capture_output=True, text=True,
                            creationflags=NO_WINDOW)
         return r.returncode == 0
@@ -455,7 +639,7 @@ if __name__ == "__main__":
                     app.write("Added a \"Two Become One\" shortcut to your desktop")
                 on_loop(done)
         loop.after(1500, lambda: threading.Thread(target=_first_shortcut, daemon=True).start())
-    window = webview.create_window(f"KH2 Co-op  v{L.VERSION}", os.path.join(HERE, "launcher_ui", "index.html"),
+    window = webview.create_window(f"Two Become One  v{L.VERSION}", os.path.join(HERE, "launcher_ui", "index.html"),
                                    js_api=Api(), width=1280, height=760, min_size=(1080, 680), frameless=True,
                                    easy_drag=False, background_color="#07080f")
     loop.on_destroy = lambda: window.destroy()

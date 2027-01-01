@@ -176,22 +176,25 @@ def steam_version(game_dir):
     return bool(game_dir) and os.path.exists(os.path.join(game_dir, "steam_api64.dll"))
 
 
+def join_code(code):
+    """What both games sign with, made of the lobby's code: at least 6 letters."""
+    code = "".join(c for c in (code or "") if c.isalnum()) or "twobecomeone"
+    return code if len(code) >= 6 else (code * 6)[:6]
+
+
 def write_game_ini(game_dir, role, code="", local_port=27711, steam=False):
     """kh2coop.ini next to the game's .exe: the settings the DLL reads at its start. True if it changed."""
     if steam:   # the games connect by themselves (steam_link.cpp): the friend picks Join Game on the host in Steam
-        return _write_ini(game_dir, ["[kh2coop]", "PEER=steam", "PREPARE=0",
-                                     "ROLE=" + ("friend" if role == "join" else "host")])
-    code = "".join(c for c in (code or "") if c.isalnum()) or "twobecomeone"
-    if len(code) < 6:
-        code = (code * 6)[:6]
-    lines = ["[kh2coop]", "PEER=local", "PREPARE=0", f"JOIN_CODE={code}"]
+        return write_ini(game_dir, ["[kh2coop]", "PEER=steam", "PREPARE=0",
+                                    "ROLE=" + ("friend" if role == "join" else "host")])
+    lines = ["[kh2coop]", "PEER=local", "PREPARE=0", f"JOIN_CODE={join_code(code)}"]
     if role == "join":
         lines.append(f"LOCAL_IP=127.0.0.1:{local_port}")
-    return _write_ini(game_dir, lines)
+    return write_ini(game_dir, lines)
 
 
-def _write_ini(game_dir, lines):
-    path, text = os.path.join(game_dir, GAME_INI), "\n".join(lines) + "\n"
+def write_ini(game_dir, lines, name=GAME_INI):
+    path, text = os.path.join(game_dir, name), "\n".join(lines) + "\n"
     try:
         with open(path, encoding="utf-8") as f:
             if f.read() == text:

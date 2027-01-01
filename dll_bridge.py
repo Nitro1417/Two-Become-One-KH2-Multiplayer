@@ -14,13 +14,45 @@ import argparse
 import json
 import os
 import socket
+import sys
 import time
 
 from net import Link
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.join(HERE, "kh1"))   # kh1_mode.py, if KH1 is installed
 GAME_PORT = 27701     # the DLL's own port (dll/src/dll/common.hpp kDefaultPort)
 BRIDGE_PORT = 27711   # the joiner's DLL sends here (dll_mode.write_game_ini: LOCAL_IP=127.0.0.1:27711)
+
+
+class Kh1Log:
+    """The running KH1's own log, a look twice a second. tick() is False once the game has closed."""
+    def __init__(self, folder, pid, role):
+        self.folder, self.pid, self.role = folder, pid, role
+        self.log, self.rest, self.seen, self.at, self.alive_at = None, "", False, 0.0, 0.0
+
+    def tick(self):
+        import kh1_mode
+        import steam_watch
+        now = time.time()
+        if now - self.at < 0.5:
+            return True
+        self.at = now
+        if now - self.alive_at > 3:
+            self.alive_at, pids = now, steam_watch.game_pids(kh1_mode.GAME_EXE)
+            if self.seen and not pids:
+                return False
+            self.seen = self.seen or bool(pids)
+            if self.log is None:
+                path = steam_watch.find_log(self.folder, pids, self.pid, kh1_mode.LOG_NAME)[1]
+                self.log = open(path, encoding="utf-8", errors="replace") if path else None
+        if self.log:
+            *lines, self.rest = (self.rest + self.log.read()).split("\n")
+            for line in lines:
+                found = steam_watch.status_for(line, self.role, kh1_mode.EVENTS)
+                if found:
+                    steam_watch.say(*found)
+        return True
 
 
 def main():
@@ -28,6 +60,7 @@ def main():
     ap.add_argument("role", choices=["host", "join"])
     ap.add_argument("host_ip", nargs="?")
     ap.add_argument("--pid", type=int)
+    ap.add_argument("--kh1-logs", help="KH1: the folder its log is in, to say how the game itself is doing")
     args, _ = ap.parse_known_args()
     with open(os.path.join(HERE, "config.json")) as f:
         port = json.load(f)["network"]["port"]
@@ -43,6 +76,7 @@ def main():
     stop_file = os.path.join(HERE, f"stop_{args.pid}.flag" if args.pid else "stop.flag")
     print(f"DLL bridge ({args.role}) on {local.getsockname()[1]}, game port {GAME_PORT}", flush=True)
     up, sent, got, shown = False, 0, 0, time.time()
+    watch = Kh1Log(args.kh1_logs, args.pid, args.role) if args.kh1_logs else None
     while not os.path.exists(stop_file):
         busy = False
         while True:   # our DLL -> the other player
@@ -71,6 +105,9 @@ def main():
         elif up and time.time() - link.heard_at > 10:
             up = False
             print("Other player gone", flush=True)
+        if watch and not watch.tick():
+            print("The game closed", flush=True)
+            return
         if time.time() - shown > 10:
             print(f"bridge: {sent} sent, {got} received", flush=True)
             shown = time.time()

@@ -51,7 +51,11 @@
 <!-- home -->
 <main class="page active" id="page-home">
   <section class="hero">
-    <div class="eyebrow">Kingdom Hearts II Final Mix &middot; Online Co-op</div>
+    <div class="seg games" id="segGame" role="group" aria-label="Game">
+      <button data-v="kh1">Kingdom Hearts</button>
+      <button data-v="kh2">Kingdom Hearts II</button>
+    </div>
+    <div class="eyebrow" id="eyebrow">Kingdom Hearts II Final Mix &middot; Online Co-op</div>
     <h1 class="title">Two Become One</h1>
     <p class="tagline" id="tagline">One plays Sora, the other plays Roxas. Same world, same enemies, shared progress.</p>
   </section>
@@ -59,7 +63,21 @@
   <section class="setup">
     <div class="block">
       <div class="label">Play as</div>
-      <div class="chars">
+      <div class="chars kh1-only">
+        <button class="char sora" data-kh1="sora">
+          <img class="portrait" src="kh1_sora.png" alt="">
+          <span class="char-text"><b>Sora</b><small>Hosts</small></span>
+        </button>
+        <button class="char riku" data-kh1="riku">
+          <img class="portrait" src="kh1_riku.png" alt="">
+          <span class="char-text"><b>Riku</b><small>Joins</small></span>
+        </button>
+        <button class="char kairi" data-kh1="kairi">
+          <img class="portrait" src="kh1_kairi.png" alt="">
+          <span class="char-text"><b>Kairi</b><small>Joins</small></span>
+        </button>
+      </div>
+      <div class="chars kh2-only">
         <button class="char sora" data-char="sora">
           <img class="portrait" src="sora_medal.png" alt="">
           <span class="char-text"><b>Sora</b><small data-py="Keyblade's Chosen" data-dll="Hosts the game">Keyblade's Chosen</small></span>
@@ -69,6 +87,12 @@
           <span class="char-text"><b>Roxas</b><small data-py="Nobody" data-dll="Joins the host">Nobody</small></span>
         </button>
       </div>
+    </div>
+
+    <div class="face-card kh1-only hidden" id="faceCard">
+      <span class="face-text"><b id="faceTitle"></b><small id="faceSub"></small></span>
+      <button class="btn small gold" id="faceGet">Get it</button>
+      <button class="btn small ghost" id="faceNo">No thanks</button>
     </div>
 
     <div class="row py-only">
@@ -96,7 +120,9 @@
         <svg viewBox="0 0 24 24"><path d="m6.5 9 5.5 5.5L17.5 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <div class="menu hidden" id="moreMenu">
-        <button data-act="mode" id="modeItem">Use classic co-op (old)</button>
+        <button data-act="mode" id="modeItem" class="kh2-only">Use classic co-op (old)</button>
+        <button data-act="solo" class="kh1-only">Solo test: a copy of you follows</button>
+        <button data-act="face" class="kh1-only">Get Kairi's drawn face</button>
         <button data-act="echo" class="py-only">Solo echo test</button>
         <button data-act="check">Check for updates</button>
         <button data-act="logs">Copy logs (for bug reports)</button>
@@ -171,15 +197,15 @@
       <small class="hint">Shown to your friend in the lobby and in the game. A change shows in the game the next time you press Play.</small>
     </div>
     <div class="toggles">
-      <label class="toggle dll-only"><input type="checkbox" data-key="dll_twin"><span class="sw"></span>
+      <label class="toggle dll-only kh2-only"><input type="checkbox" data-key="dll_twin"><span class="sw"></span>
         <span><b>Partner in cutscenes</b><small>Your partner stands next to you in story scenes</small></span></label>
-      <label class="toggle dll-only"><input type="checkbox" data-key="dll_auto_limit"><span class="sw"></span>
+      <label class="toggle dll-only kh2-only"><input type="checkbox" data-key="dll_auto_limit"><span class="sw"></span>
         <span><b>Keep Auto Limit</b><small>Off: Auto Limit is unequipped on every save load</small></span></label>
-      <label class="toggle dll-only"><input type="checkbox" data-key="dll_diag"><span class="sw"></span>
+      <label class="toggle dll-only kh2-only"><input type="checkbox" data-key="dll_diag"><span class="sw"></span>
         <span><b>Connection panel</b><small>Ping, loss and enemies on screen from the start (F3 in game)</small></span></label>
-      <label class="toggle dll-only"><input type="checkbox" data-key="dll_achievements"><span class="sw"></span>
+      <label class="toggle dll-only kh2-only"><input type="checkbox" data-key="dll_achievements"><span class="sw"></span>
         <span><b>Steam achievements</b><small>Allow achievements while co-op is set up</small></span></label>
-      <label class="toggle dll-only"><input type="checkbox" data-key="dll_dev_logs"><span class="sw"></span>
+      <label class="toggle dll-only kh2-only"><input type="checkbox" data-key="dll_dev_logs"><span class="sw"></span>
         <span><b>Detailed logs</b><small>Bigger logs that help us fix bugs you report</small></span></label>
       <label class="toggle py-only"><input type="checkbox" data-key="share"><span class="sw"></span>
         <span><b>Share progress</b><small>Story, chests, items and munny pickups</small></span></label>
