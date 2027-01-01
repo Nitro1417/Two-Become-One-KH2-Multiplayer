@@ -180,7 +180,9 @@ class WebLauncher(L.Launcher):
             setattr(self, _k, Var(value=s.get(_k, _d)))
         self._kh2_connection = (self.role.get(), self.local_mode.get())
         self.role_from_character()
-        self.face, self.face_waiting, self.face_looking, self.face_checked = None, False, False, 0.0   # (_face_card)
+        self.kh1_camera = Var(value=s.get("kh1_camera", True))
+        self.mods, self.mods_looking, self.mods_checked, self.mods_fetched = None, False, 0.0, False   # (_mods_card)
+        self.mod_waiting, self.mod_open, self.mod_frac = None, False, 0.0
         self.status = Var(value="Ready to play")
         self.status_color, self.note_color = "info", "info"
         self.lobby_btn, self.ready_btn, self.leave_btn = Widget("Host lobby"), Widget("Ready", True), Widget("Leave", True)
@@ -216,7 +218,7 @@ class WebLauncher(L.Launcher):
         return self._kh2_connection if self.kh1() else super().kh2_connection()
 
     def save_settings(self):
-        self.settings.update(game=self.game.get(), play_as_kh1=self.play_as_kh1.get())
+        self.settings.update(game=self.game.get(), play_as_kh1=self.play_as_kh1.get(), kh1_camera=self.kh1_camera.get())
         super().save_settings()
 
     def pick_kh(self, game):
@@ -245,59 +247,90 @@ class WebLauncher(L.Launcher):
             self.solo = True
             self.start()
 
-    # Kairi's drawn face is Playable Kairi's, which only Nexus may hand out, after the player's own click there: the launcher
-    # opens that page and takes the face from their Downloads folder once it is there. PLAY never waits for it.
-    def _face_card(self):
-        """What the page shows about it: "ask", "waiting" or None. Only the host sees Kairi's face in the game."""
+    # The other mods for KH1 (kh1_mode.py): what is on GitHub comes by itself, in the background. What only Nexus may hand out
+    # needs the player's own click there: a card opens the page, and the launcher takes the file from Downloads. PLAY never waits.
+    def _mods_card(self):
+        """What the page shows about the next one of those, None = nothing to ask."""
         if not self.kh1() or self.proc or self.waiting_since or self.installing or self.install_todo or not L.kh1_installed():
             return None
-        if (self.face is None or self.face_waiting) and not self.face_looking and time.time() - self.face_checked > 3:
-            self.face_looking = True
-            threading.Thread(target=self._face_look, daemon=True).start()
-        if self.face != "missing":
+        every = 3 if self.mod_waiting or self.mods is None else 600
+        if not self.mods_looking and time.time() - self.mods_checked > every:
+            self.mods_looking = True
+            threading.Thread(target=self._mods_look, daemon=True).start()
+        left = [m for m in self.mods or () if m[0] == self.mod_waiting or m[0] not in self.settings.get("kh1_mods_no", ())]
+        if not left:
             return None
-        if self.face_waiting:
-            return "waiting"
-        return "ask" if self.role.get() == "host" and self.settings.get("kairi_face") != "no" else None
+        key, name, why, _ = next((m for m in left if m[0] == self.mod_waiting), left[0])
+        return {"name": name, "why": why, "left": len(left), "waiting": key == self.mod_waiting,
+                "done": round(self.mod_frac, 2) if key == self.mod_waiting else 0}
 
-    def _face_look(self):
-        """(background thread) Is it there, or in Downloads by now?"""
-        found = "unknown"   # (no OpenKH, or KH1 files from before this: nothing to ask)
+    def _mods_look(self):
+        """(background thread) Gets what it can get, and sees what is missing."""
+        missing, say, waiting, fetched, gone = [], [], self.mod_waiting, self.mods_fetched, False
         try:
             import installer
             import kh1_mode
             game = L.find_game_dir(self.settings.get("game_dir", ""))
             openkh = installer.openkh_folder(game) if game else None
-            if openkh and hasattr(kh1_mode, "KAIRI_PAGE"):
-                found = "have" if kh1_mode.has_kairi_face(openkh) or kh1_mode.take_kairi_face(openkh) else "missing"
+            if openkh and hasattr(kh1_mode, "NEXUS") and not L.game_running(exe=L.KH1_EXE):   # (a running game holds its files)
+                if not fetched:
+                    got, wrong = kh1_mode.get_mods(openkh, game, self.kh1_camera.get())
+                    say += [f"KH1: {name} is in" for name in got] + [f"KH1: {w}" for w in wrong]
+                    fetched = not wrong
+                if waiting and not kh1_mode.has_mod(waiting, openkh, game):
+                    def progress(frac):
+                        self.mod_frac = frac
+                    if not kh1_mode.take_mod(waiting, openkh, game, progress=progress) and self.mod_open:
+                        self.mod_open = False
+                        page = next(m[3] for m in kh1_mode.NEXUS if m[0] == waiting)
+                        self.root.after(0, lambda: self.open_page(page))
+                missing = [m for m in kh1_mode.NEXUS if not kh1_mode.has_mod(m[0], openkh, game)]
+                gone = bool(waiting) and all(m[0] != waiting for m in missing)
         except Exception as e:
-            why = str(e)
-            self.root.after(0, lambda: self.write(f"KH1: couldn't look for Kairi's face: {why}"))
+            say.append(f"KH1: the other mods: {e}")
+            if waiting:
+                missing, gone = list(self.mods or ()), True   # (not again and again: the card offers it once more)
 
         def done():
-            if found == "have" and self.face_waiting:
-                self.face_waiting = False
-                self.set_status("Kairi's face is in: you see it the next time you press Play", L.S_OK)
-            self.face, self.face_looking, self.face_checked = found, False, time.time()
+            for line in say:
+                self.write(line)
+            if gone and self.mod_waiting == waiting:
+                self.mod_waiting, self.mod_frac = None, 0.0
+                if any(m[0] == waiting for m in missing):
+                    self.set_status(say[-1][5:], L.S_ERR)
+                else:
+                    self.set_status("It's in: it counts the next time you press Play", L.S_OK)
+            self.mods, self.mods_fetched, self.mods_looking, self.mods_checked = missing, fetched, False, time.time()
         self.root.after(0, done)
 
-    def get_face(self):
-        if self.face == "have":
-            return self.set_status("Kairi's face is already in", L.S_OK)
-        if self.face != "missing":
-            return self.set_status("Kairi's face: press INSTALL first" if self.install_todo else "Kairi's face: try again in a moment")
-        import kh1_mode
-        self.face_waiting = True
-        self.open_page(kh1_mode.KAIRI_PAGE)
+    def get_mod(self):
+        """Get it / Open page again, on the card."""
+        no = self.settings.get("kh1_mods_no", ())
+        key = self.mod_waiting or next((m[0] for m in self.mods or () if m[0] not in no), None)
+        if key:
+            self.mod_waiting, self.mod_open, self.mods_checked = key, True, 0.0   # (the page opens if it isn't in Downloads yet)
 
     def open_page(self, url):
         os.startfile(url)
 
-    def no_face(self):
-        """Not now: it isn't asked again (the arrow menu still has it)."""
-        self.face_waiting = False
-        self.settings["kairi_face"] = "no"
+    def no_mod(self):
+        """Cancel the waiting, or No thanks: then it isn't asked again (the arrow menu does)."""
+        if self.mod_waiting:
+            self.mod_waiting, self.mod_frac = None, 0.0
+            return
+        no = list(self.settings.get("kh1_mods_no", ()))
+        self.settings["kh1_mods_no"] = no + [m[0] for m in self.mods or () if m[0] not in no][:1]
         self.save_settings()
+
+    def ask_mods_again(self):
+        """The arrow menu's "Get the other KH1 mods"."""
+        if self.install_todo or not L.kh1_installed():
+            return self.set_status("Press INSTALL first")
+        self.settings["kh1_mods_no"] = []
+        self.save_settings()
+        self.mods_fetched, self.mods_checked = False, 0.0
+        if self.mods is not None and not self.mods:
+            self.set_status("You have all the KH1 mods", L.S_OK)
 
     def not_solo(self, then):
         """PLAY or the lobby: a solo test that never got to start is forgotten."""
@@ -357,7 +390,6 @@ class WebLauncher(L.Launcher):
         except (OSError, RuntimeError) as e:
             return fail(str(e))
         self._dll_logs = kh1_mode.dll_folder(openkh)
-        self.face = None   # (install() may have taken it)
         self.root.after(0, lambda: self._dll_start(game_dir, steam, fail,
                                                    "Load your save: you see each other when you're in the same room"))
 
@@ -492,12 +524,12 @@ class WebLauncher(L.Launcher):
             "update": {"tag": updates[0][1] if updates else None, "text": self._update_lbl.text.strip(), "shown": self._update_banner.shown},
             "log": [l for l in self.log_lines if l[0] > since],
             "install": self._install_state(), "kh1Version": L.local_version("kh1"),
-            "face": self._face_card(),
+            "mods": self._mods_card(),
         }
 
 
 # --- the page's API -----------------------------------------------------------------------------------------------
-SETTING_VARS = {"game": "game", "play_as_kh1": "play_as_kh1", "play_as": "play_as", "role": "role", "local_mode": "local_mode", "code": "_code_var",
+SETTING_VARS = {"game": "game", "play_as_kh1": "play_as_kh1", "kh1_camera": "kh1_camera", "play_as": "play_as", "role": "role", "local_mode": "local_mode", "code": "_code_var",
                 "address": "address", "name": "name", "run": "run", "share": "share", "adopt": "adopt",
                 "enemy_sync": "enemy_sync", "travel_together": "together", "hud": "hud",
                 "check_updates": "check_updates", "dll_mode": "dll_mode",
@@ -545,6 +577,8 @@ class Api:
             getattr(app, SETTING_VARS[key]).set(value)
             if key.startswith("dll_"):
                 app.settings[key] = value
+            if key == "kh1_camera":
+                app.mods, app.mods_fetched = None, False   # (put in or taken out at the next look)
             if key in ("play_as", "play_as_kh1", "dll_mode"):
                 app.role_from_character()
             if key in ("role", "local_mode", "share", "play_as", "play_as_kh1", "dll_mode"):
@@ -558,7 +592,7 @@ class Api:
         fn = {"start": lambda: app.not_solo(app.start), "solo": app.kh1_solo, "stop": app.stop, "echo": app.echo_test, "lobby": lambda: app.not_solo(app.open_lobby),
               "ready": app.toggle_ready, "leave": app.leave_lobby, "mods": app.open_mods_manager,
               "unpatch": app.unpatch, "update": app.do_update, "install": app.run_install, "logs": app.copy_logs,
-              "check": app.check_for_updates, "face": app.get_face, "noface": app.no_face}.get(name)
+              "check": app.check_for_updates, "getmod": app.get_mod, "nomod": app.no_mod, "kh1mods": app.ask_mods_again}.get(name)
         if fn:
             on_loop(fn)
         elif name == "folder":

@@ -89,10 +89,10 @@
       </div>
     </div>
 
-    <div class="face-card kh1-only hidden" id="faceCard">
-      <span class="face-text"><b id="faceTitle"></b><small id="faceSub"></small></span>
-      <button class="btn small gold" id="faceGet">Get it</button>
-      <button class="btn small ghost" id="faceNo">No thanks</button>
+    <div class="face-card kh1-only hidden" id="modCard">
+      <span class="face-text"><b id="modTitle"></b><small id="modSub"></small></span>
+      <button class="btn small gold" id="modGet">Get it</button>
+      <button class="btn small ghost" id="modNo">No thanks</button>
     </div>
 
     <div class="row py-only">
@@ -122,7 +122,7 @@
       <div class="menu hidden" id="moreMenu">
         <button data-act="mode" id="modeItem" class="kh2-only">Use classic co-op (old)</button>
         <button data-act="solo" class="kh1-only">Solo test: a copy of you follows</button>
-        <button data-act="face" class="kh1-only">Get Kairi's drawn face</button>
+        <button data-act="kh1mods" class="kh1-only">Get the other KH1 mods</button>
         <button data-act="echo" class="py-only">Solo echo test</button>
         <button data-act="check">Check for updates</button>
         <button data-act="logs">Copy logs (for bug reports)</button>
@@ -217,6 +217,8 @@
         <span><b>Always travel together</b><small>Doors take you both (otherwise press F6 to meet up)</small></span></label>
       <label class="toggle py-only"><input type="checkbox" data-key="hud"><span class="sw"></span>
         <span><b>Partner HUD gauge</b><small>Their face, HP and MP next to yours</small></span></label>
+      <label class="toggle kh1-only"><input type="checkbox" data-key="kh1_camera"><span class="sw"></span>
+        <span><b>KH2-style camera</b><small>Free camera while locked on, by camochase. The launcher downloads it</small></span></label>
       <label class="toggle"><input type="checkbox" data-key="check_updates"><span class="sw"></span>
         <span><b>Check for updates</b><small>Looks for a new release when the launcher opens and every 10 minutes after</small></span></label>
     </div>

@@ -122,7 +122,6 @@ def main():
     settings = os.path.join(game, "panacea_settings.txt")
     open(settings, "w").write(f"mod_path={os.path.join(openkh, 'mod')}\nshow_console=False\n")
 
-    # Kairi's drawn face, out of the player's own download of Playable Kairi: a patch in a zip, both made up here
     import zipfile
     loads, face = os.path.join(tmp, "Downloads"), os.path.join(openkh, "mod", "kh1", "dll", "kairi.dds")
     os.makedirs(loads)
@@ -155,6 +154,12 @@ def main():
     L.threading = types.SimpleNamespace(Thread=lambda **kw: types.SimpleNamespace(start=lambda: None))
     W.HERE = L.HERE = tmp   # stop files, the build lock and what updates write: not in the repo
     shutil.copytree(os.path.join(ROOT, "kh1"), os.path.join(tmp, "kh1"))
+    web = {}   # what the internet has, instead of the real one
+    def fetch(url, sha):
+        if url not in web:
+            raise OSError("no internet")
+        return web[url]
+    kh1_mode._fetch = fetch
     kh1_exe = os.path.join(game, "KINGDOM HEARTS FINAL MIX.exe")
 
     app = W.app = W.WebLauncher(Loop())
@@ -170,44 +175,97 @@ def main():
           "Kairi joins")
     check(app._install_state()["needed"] is False, "with OpenKH there, KH1 has nothing to install")
 
-    # Setup asks the host once for Kairi's drawn face, opens its page, and takes it when it is downloaded
+    # The other KH1 mods: from GitHub by themselves, from Nexus after the player's click and out of Downloads
+    import io
     import time
     real_threading, pages = W.threading, []
     W.threading = types.SimpleNamespace(Event=real_threading.Event, Thread=lambda target, **kw: types.SimpleNamespace(start=target))
     app.open_page = pages.append
-    mod = os.path.join(loads, "KH1 Kairi-107.zip")
-    os.rename(mod, mod + ".crdownload")
+    os.rename(os.path.join(loads, "KH1 Kairi-107.zip"), os.path.join(tmp, "Kairi.zip"))
+    camera, toml = os.path.join(openkh, "mod", "kh1", "scripts", kh1_mode.CAMERA), os.path.join(game, "LuaBackend.toml")
 
-    def card(later=True):
-        app.face_checked = 0.0 if later else time.time()
-        app._face_card()
-        return app._face_card()
-    check(card() is None, "Kairi, who joins, isn't asked for her own face")
-    api.set("play_as_kh1", "sora")
-    check(card() == "ask" and not pages, "the host is asked, and no page opens by itself")
+    def card():
+        app.mods_checked = 0.0
+        app._mods_card()
+        return app._mods_card() or {}
     app.install_todo = ["openkh"]
-    check(card() is None, "not before INSTALL is done")
+    check(card() == {} and app.mods is None, "no mods before INSTALL is done")
     app.install_todo = []
-    api.action("face")
-    check(pages == [kh1_mode.KAIRI_PAGE] and card() == "waiting", "Get it: her page opens and the launcher waits")
-    check(not app.start_btn.disabled, "PLAY doesn't wait for it")
-    os.rename(mod + ".crdownload", mod)
-    check(card() is None and open(face, "rb").read() == b"DDS her face" and "is in" in app.status.get(), "downloaded: taken by itself")
-    api.action("face")
-    check(len(pages) == 1 and "already" in app.status.get(), "who has it isn't sent there again")
-    os.remove(face)
-    os.rename(mod, mod + ".away")
-    app.face = None
-    check(card() == "ask", "without it: asked")
-    api.action("noface")
-    check(card() is None and json.load(open(L.SETTINGS))["kairi_face"] == "no", "No thanks is remembered")
-    api.action("face")
-    check(card() == "waiting", "the arrow menu still gets it")
+    first = card()
+    check(first["name"] == "Critical mode" and not first["waiting"] and first["left"] == 2 and not pages, "no internet: the card is there all the same, no page opens by itself")
+    check(any("no internet" in l[1] for l in app.log_lines) and not app.mods_fetched and not os.path.exists(camera), "and it is tried again later")
+    backend = io.BytesIO()
+    with zipfile.ZipFile(backend, "w") as z:
+        z.writestr("DBGHELP.dll", b"MZ lua")
+        z.writestr("LuaBackend.toml", b"[kh2]")
+    web.update({kh1_mode.FACE_URL: b"DDS from GitHub", kh1_mode.CAMERA_URL: b"-- camera", kh1_mode.LUA_URL: backend.getvalue()})
+    card()
+    check(open(face, "rb").read() == b"DDS from GitHub" and open(camera, "rb").read() == b"-- camera", "with it: Kairi's face and the camera come by themselves")
+    check(open(os.path.join(game, "LuaBackend.dll"), "rb").read() == b"MZ lua" and "[kh1]" in open(toml).read() and "[kh2]" not in open(toml).read()
+          and kh1_mode._camera_folder(openkh, game) == os.path.dirname(camera), "LuaBackend runs KH1's scripts only: KH2 stays as it is")
+    os.remove(os.path.join(game, "LuaBackend.dll"))
+    open(toml, "w").write('[kh1]\nscripts = [{ path = "scripts/kh1/", relative = true }]\n[kh2]\nscripts = [{path = "' + os.path.dirname(camera).replace("\\", "/") + '"}]\n')
+    check(kh1_mode._camera_folder(openkh, game) is None and kh1_mode.get_camera(openkh, game) is False and not os.path.exists(os.path.join(game, "LuaBackend.dll")),
+          "a LuaBackend the player set up otherwise is left alone")
+    os.remove(toml)
+
+    api.action("getmod")
+    check(card()["waiting"] and pages == [kh1_mode.NEXUS[0][3]] and not app.start_btn.disabled, "Get it: its page opens, the launcher waits, PLAY doesn't")
+    card()
+    check(len(pages) == 1, "the page opens once")
+    dll = os.path.dirname(face)
+    with zipfile.ZipFile(os.path.join(loads, "ReFormDifficulty 346.zip"), "w") as z:
+        for f in kh1_mode.REFORM:
+            z.writestr("some folder/" + f, b"new " + f.encode())
+    open(os.path.join(dll, "WeaponStats.ini"), "w").write("the player's own")
+    after = card()
+    check(after["name"] == "HD textures" and after["left"] == 1 and "in" in app.status.get(), "downloaded: taken by itself, the next one is offered")
+    check(open(os.path.join(dll, "ReFormDifficulty.dll"), "rb").read() == b"new ReFormDifficulty.dll" and os.path.exists(os.path.join(dll, "winmm.dll"))
+          and not os.path.exists(os.path.join(game, "winmm.dll")) and "own" in open(os.path.join(dll, "WeaponStats.ini")).read(), "beside our DLL, never in the game's folder; the player's settings stay")
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as z:
+        z.writestr("kh1_first/", b"")
+        z.writestr("kh1_first/remastered/a.mdls/-1c0.dds", b"DDS one")
+        z.writestr("kh1_third/remastered/worldmap/w.ps2/-e90.dds", b"DDS two")
+        z.writestr("kh1_third/remastered/../../../../evil.dds", b"out")
+    with zipfile.ZipFile(os.path.join(loads, "HD Textures 3.0 (STEAM)-4.zip"), "w") as z:
+        z.writestr("Texture.kh1pcpatch", inner.getvalue())
+    with zipfile.ZipFile(os.path.join(loads, "HD Textures 3.0 (STEAM)-3.zip"), "w") as z:
+        z.writestr("Texture.kh2pcpatch", b"KH2's")
+    api.action("getmod")
+    pictures = os.path.join(openkh, "mod", "kh1", "remastered")
+    check(card() == {} and len(pages) == 1 and open(os.path.join(pictures, "worldmap", "w.ps2", "-e90.dds"), "rb").read() == b"DDS two"
+          and os.path.exists(os.path.join(pictures, "a.mdls", "-1c0.dds")), "already in Downloads: no page; KH1's textures, not KH2's, as loose files")
+    check(not any("evil.dds" in f for _, _, fs in os.walk(tmp) for f in fs), "nothing outside that folder")
+    os.remove(os.path.join(pictures, kh1_mode.HD_MARK))
+    os.makedirs(os.path.join(game, "Image", "dt"))
+    open(os.path.join(game, "Image", "dt", "kh1_first.pkg"), "w").write("patched")
+    check(kh1_mode.has_mod("hd", openkh, game), "textures patched into the game's own files count too")
+    os.remove(os.path.join(game, "Image", "dt", "kh1_first.pkg"))
+    os.rename(os.path.join(loads, "HD Textures 3.0 (STEAM)-4.zip"), os.path.join(tmp, "hd.zip"))
+    check(card()["name"] == "HD textures", "without it: asked")
+    api.action("nomod")
+    check(card() == {} and json.load(open(L.SETTINGS))["kh1_mods_no"] == ["hd"], "No thanks is remembered")
+    api.action("kh1mods")
+    check(card()["name"] == "HD textures", "the arrow menu asks again")
+    api.action("getmod")
+    card()
+    api.action("nomod")
+    check(card()["waiting"] is False, "Cancel: no more waiting, still offered")
     api.set("game", "kh2")
-    check(app._face_card() is None, "KH2 never shows it")
+    check(app._mods_card() is None, "KH2 never shows it")
     api.set("game", "kh1")
-    api.action("noface")
-    os.rename(mod + ".away", mod)
+    kh1_mode.CAMERA_SHA = __import__("hashlib").sha256(b"-- camera").hexdigest()
+    api.set("kh1_camera", False)
+    card()
+    check(not os.path.exists(camera) and json.load(open(L.SETTINGS))["kh1_camera"] is False, "the camera's switch takes it out")
+    nexus = kh1_mode.NEXUS
+    del kh1_mode.NEXUS
+    app.mods = None
+    check(card() == {} and app.mods == [], "KH1 files from before this: nothing is asked")
+    kh1_mode.NEXUS = nexus
+    os.remove(face)
+    os.rename(os.path.join(tmp, "Kairi.zip"), os.path.join(loads, "KH1 Kairi-107.zip"))
     W.threading = real_threading
     api.set("play_as_kh1", "kairi")
 

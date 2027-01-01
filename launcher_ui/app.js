@@ -53,7 +53,7 @@ function render() {
   $$(".py-only").forEach((e) => e.classList.toggle("hidden", dll));
   $$(".dll-only").forEach((e) => e.classList.toggle("hidden", !dll || (one && e.classList.contains("kh2-only"))));
   $$(".kh1-only").forEach((e) => e.classList.toggle("hidden", !one));
-  showFace();
+  showMods();
   $$(".kh2-only:not(.dll-only)").forEach((e) => e.classList.toggle("hidden", one));
   $$("#segGame button").forEach((b) => b.classList.toggle("active", b.dataset.v === (one ? "kh1" : "kh2")));
   $("#eyebrow").textContent = (one ? "Kingdom Hearts Final Mix" : "Kingdom Hearts II Final Mix") + " \u00b7 Online Co-op";
@@ -85,18 +85,20 @@ function render() {
   if (newsFor !== cfg.game) loadNews();
 }
 
-// Kairi's drawn face: the player downloads it from its maker's page, the launcher picks it up
-function showFace() {
-  const face = kh1() && last.face;
-  $("#faceCard").classList.toggle("hidden", !face);
-  if (!face) return;
-  const waiting = face === "waiting";
-  $("#faceTitle").textContent = waiting ? "Waiting for your download" : "Optional: Kairi's drawn face";
-  $("#faceSub").textContent = waiting
-    ? "On the Nexus page: sign in, Manual download, Slow download. Save it to Downloads; the rest is automatic."
-    : "For her HP gauge, from Napstio's Playable Kairi. It's a free download on Nexus.";
-  $("#faceGet").textContent = waiting ? "Open page again" : "Get it";
-  $("#faceNo").textContent = waiting ? "Cancel" : "No thanks";
+// The other KH1 mods that only Nexus may hand out: the player downloads one there, the launcher picks it up
+function showMods() {
+  const mod = kh1() && last.mods;
+  $("#modCard").classList.toggle("hidden", !mod);
+  if (!mod) return;
+  const busy = mod.done > 0;
+  $("#modTitle").textContent = busy ? `Putting in ${mod.name}: ${Math.round(mod.done * 100)}%`
+    : mod.waiting ? `Download ${mod.name}` : `Get ${mod.name}` + (mod.left > 1 ? ` (${mod.left} mods left)` : "");
+  $("#modSub").textContent = mod.waiting
+    ? "On the Nexus page: Manual download, then Slow download. The launcher does the rest."
+    : mod.why;
+  $("#modGet").textContent = mod.waiting ? "Open page again" : "Get it";
+  $("#modNo").textContent = mod.waiting ? "Cancel" : "No thanks";
+  $("#modGet").disabled = $("#modNo").disabled = busy;
 }
 
 // The version badge and the patch notes are the picked game's: KH1 and KH2 have their own releases
@@ -136,8 +138,8 @@ $("#playBtn").addEventListener("click", () => {
 $("#lobbyBtn").addEventListener("click", () => act("lobby"));
 $("#readyBtn").addEventListener("click", () => act("ready"));
 $("#leaveBtn").addEventListener("click", () => act("leave"));
-$("#faceGet").addEventListener("click", () => act("face"));
-$("#faceNo").addEventListener("click", () => act("noface"));
+$("#modGet").addEventListener("click", () => act("getmod"));
+$("#modNo").addEventListener("click", () => act("nomod"));
 $("#updateBtn").addEventListener("click", () => act("update"));
 $("#pickFolder").addEventListener("click", () => act("folder"));
 $("#moreBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#moreMenu").classList.toggle("hidden"); });
@@ -226,7 +228,7 @@ function applyState(s) {
   note.textContent = s.lobbyNote || (s.inLobby ? "" : "Both open the lobby, press Ready, and the game starts for both at once.");
   note.className = "note code-only " + (s.lobbyNote ? s.noteColor : "") + (steamOn() ? " hidden" : "");
 
-  showFace();
+  showMods();
   if (s.kh1Version !== undefined && s.kh1Version !== kh1Version) { kh1Version = s.kh1Version; showVersion(); }
 
   // update banner
@@ -324,7 +326,7 @@ setTimeout(() => {
   boot({
     init: async () => ({ game: "kh2", play_as_kh1: "sora", play_as: "sora", role: "host", local_mode: false, code: "", address: "", name: "Nitro", run: "new",
       share: true, adopt: true, enemy_sync: true, travel_together: false, dll_mode: true, dll_twin: true, dll_auto_limit: true, dll_diag: false,
-    dll_achievements: false, dll_dev_logs: true, hud: true, check_updates: true, version: "1.0.0",
+    dll_achievements: false, dll_dev_logs: true, hud: true, check_updates: true, kh1_camera: true, version: "1.0.0",
       version_txt: "", relay: true, discord: "", repo: "Nitro1417/Two-Become-One-KH2-Multiplayer", kh1_repo: "Nitro1417/Two-Become-One-KH1-Multiplayer", game_dir: "" }),
     state: async () => { const s = { ...st }; st.log = []; return s; },
     set: () => {}, action: () => {}, news: async () => [], open_url: () => {}, open_folder: () => {}, minimize: () => {}, close: () => {},
