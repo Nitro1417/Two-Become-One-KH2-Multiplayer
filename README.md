@@ -6,13 +6,20 @@
 [![Twitch](https://img.shields.io/badge/Twitch-9146FF?style=for-the-badge&logo=twitch&logoColor=white)](https://www.twitch.tv/nitro14)
 [![YouTube](https://img.shields.io/badge/YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@nitro2596)
 
-Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player runs as Sora, the other as Roxas, playing through the same game world together in real time.
+Two-player online co-op for Kingdom Hearts on PC (Steam). One launcher, two games:
+
+| Game | Who you play | State |
+|---|---|---|
+| [**Kingdom Hearts II Final Mix**](#kingdom-hearts-2) | Sora and Roxas | this repository |
+| [**Kingdom Hearts Final Mix**](#kingdom-hearts-1) | Sora and Riku or Kairi | early version, [own repository](https://github.com/Nitro1417/Two-Become-One-KH1-Multiplayer) |
 
 **Join the Discord:** https://discord.gg/CtEfZQmGVh (help, bug reports, and finding a co-op partner)
 
 ---
 
-## Features
+## Kingdom Hearts 2
+
+One player runs as Sora, the other as Roxas, playing through the same game world together in real time.
 
 - **Play together or apart**: explore any world on your own; press **F6** to meet up with the other player
 - **Shared enemies and bosses**: both of you fight the same enemies. Walk into your partner's fight and it carries on as it was
@@ -23,6 +30,16 @@ Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player 
 - **Start a new game together**: both pick NEW GAME > Co-op, and the game starts for both once you've both pressed Yes
 - **Co-op saves**: LOAD (CO-OP) on the title screen; your solo saves are never touched
 - **Launcher**: one-click INSTALL, joining through Steam friends or a lobby code, automatic updates, and **Copy logs** for bug reports
+
+## Kingdom Hearts 1
+
+Early version: the host plays Sora, the friend plays Riku or Kairi.
+
+- **Shared story, enemies, bosses, EXP, munny and drops**; walk around freely and press **F6** to meet up
+- **Start a new game together**: in the opening each of you makes your own choices, and whoever is done first waits for the other
+- **Same launcher**: pick **Kingdom Hearts** at the top; it downloads and updates the KH1 mod by itself. It needs the **Steam** version
+
+Patch notes and what is still open: [Two Become One: Kingdom Hearts 1](https://github.com/Nitro1417/Two-Become-One-KH1-Multiplayer)
 
 ---
 
@@ -36,7 +53,7 @@ You need Kingdom Hearts HD 1.5+2.5 ReMIX on PC and a copy of the game each.
 
 ## Every session
 
-1. Type your **display name** and pick your character: the host is Sora, the friend is Roxas
+1. Pick the game at the top, type your **display name** and pick your character: the host is Sora, the friend is Roxas (KH2) or Riku or Kairi (KH1)
 2. Connect in one of two ways:
 
 **Steam friend** (Steam version, you need to be Steam friends)
@@ -61,7 +78,7 @@ Open the arrow menu next to PLAY, choose **Copy logs (for bug reports)**, and pa
 
 - This mod is for the **PC/Steam** version only (Kingdom Hearts HD 1.5+2.5 ReMIX)
 - Both players need a copy of the game
-- Tested on KH2 Final Mix; other games in the collection are not supported
+- Supported: KH2 Final Mix and KH1 Final Mix (early version). The other games in the collection are not
 
 ---
 
