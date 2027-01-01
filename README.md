@@ -3,6 +3,8 @@
 ![Two Become One](banner.png)
 
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/CtEfZQmGVh)
+[![Twitch](https://img.shields.io/badge/Twitch-nitro14-9146FF?logo=twitch&logoColor=white)](https://www.twitch.tv/nitro14)
+[![YouTube](https://img.shields.io/badge/YouTube-Nitro-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/@nitro2596)
 
 Two-player co-op mod for **Kingdom Hearts II Final Mix** (PC/Steam). One player runs as Sora, the other as Roxas, playing through the same game world together in real time.
 
