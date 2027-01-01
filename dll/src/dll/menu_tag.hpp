@@ -1,4 +1,4 @@
-// The MENU bubble over the other player's head (see menu_tag.cpp). Two Become One; GPL-3.0.
+// The IN MENU sign over the other player's head (see menu_tag.cpp). Two Become One; GPL-3.0.
 #pragma once
 
 namespace kh2coop {
